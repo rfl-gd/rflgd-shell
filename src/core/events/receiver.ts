@@ -21,6 +21,12 @@ export const SIGNATURE_WINDOW_S = 300
 /** How long a delivered `id` is remembered. */
 export const DEDUP_TTL_MS = 24 * 60 * 60 * 1000
 
+/** At most this many delivered ids are kept; beyond it the oldest is forgotten first. */
+export const MAX_SEEN_IDS = 10_000
+
+/** Expired ids are swept at most this often; the cap is enforced on every insert. */
+const SWEEP_INTERVAL_MS = 60_000
+
 /** An event is a few hundred bytes; anything far larger is not one. */
 const MAX_BODY_BYTES = 64 * 1024
 
@@ -49,9 +55,12 @@ function handlers(): Map<string, Set<EventHandler>> {
   return (holder[HANDLERS] ??= new Map())
 }
 
-function seen(): Map<string, number> {
-  const holder = globalThis as { [SEEN]?: Map<string, number> }
-  return (holder[SEEN] ??= new Map())
+/** Delivered ids with their time, in insertion (= time) order, and when they were last swept. */
+type SeenRegistry = { ids: Map<string, number>; sweptAt: number }
+
+function seen(): SeenRegistry {
+  const holder = globalThis as { [SEEN]?: SeenRegistry }
+  return (holder[SEEN] ??= { ids: new Map(), sweptAt: 0 })
 }
 
 /** Runs `handler` for every delivered event of `type` (`'*'` for all). Returns the unsubscribe. */
@@ -71,7 +80,31 @@ export function clearEventHandlers(): void {
 
 /** Forgets every delivered id. For tests. */
 export function clearSeenEvents(): void {
-  seen().clear()
+  seen().ids.clear()
+  seen().sweptAt = 0
+}
+
+/** True when `id` was delivered within the last `DEDUP_TTL_MS`. */
+export function wasDelivered(id: string, nowMs = Date.now()): boolean {
+  const at = seen().ids.get(id)
+  return at !== undefined && nowMs - at <= DEDUP_TTL_MS
+}
+
+/** Records a delivered `id`; sweeps expired ids at most once a minute and keeps at most `MAX_SEEN_IDS`. */
+export function rememberDelivered(id: string, nowMs = Date.now()): void {
+  const registry = seen()
+  const { ids } = registry
+  if (nowMs - registry.sweptAt >= SWEEP_INTERVAL_MS) {
+    registry.sweptAt = nowMs
+    // Insertion order is time order: stop at the first id still alive.
+    for (const [key, at] of ids) {
+      if (nowMs - at > DEDUP_TTL_MS) ids.delete(key)
+      else break
+    }
+  }
+  ids.delete(id)
+  ids.set(id, nowMs)
+  while (ids.size > MAX_SEEN_IDS) ids.delete(ids.keys().next().value as string)
 }
 
 const encoder = new TextEncoder()
@@ -123,12 +156,6 @@ export async function verifyEventSignature(
   return valid
 }
 
-function remember(id: string, now: number): void {
-  const entries = seen()
-  for (const [key, at] of entries) if (now - at > DEDUP_TTL_MS) entries.delete(key)
-  entries.set(id, now)
-}
-
 /**
  * Answers 200 `{status}` (`delivered`, `duplicate`, `ignored`), 401
  * `invalid_signature`, 400 `invalid_event`, 410 `subscription_ended` when a
@@ -156,7 +183,7 @@ export async function receiveEvent(req: Request, ctx: EventReceiverContext): Pro
   const event = parseEvent(parsed)
   if (!event) return jsonResponse({ error: 'invalid_event' }, 400)
 
-  if (seen().has(event.id)) return jsonResponse({ status: 'duplicate' }, 200)
+  if (wasDelivered(event.id, now())) return jsonResponse({ status: 'duplicate' }, 200)
 
   const delivery: EventDelivery = { deliveryId: req.headers.get(DELIVERY_HEADER) }
   const targets = [...(handlers().get('*') ?? []), ...(handlers().get(event.type) ?? [])]
@@ -170,6 +197,6 @@ export async function receiveEvent(req: Request, ctx: EventReceiverContext): Pro
     console.error(`rflgd event handler failed: type=${event.type} id=${event.id} delivery=${delivery.deliveryId ?? '-'}: ${reason}`)
     return jsonResponse({ error: 'handler_failed' }, 500)
   }
-  remember(event.id, now())
+  rememberDelivered(event.id, now())
   return jsonResponse({ status: 'delivered' }, 200)
 }

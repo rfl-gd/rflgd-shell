@@ -3,13 +3,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   clearEventHandlers,
   clearSeenEvents,
+  DEDUP_TTL_MS,
   DELIVERY_HEADER,
   EndSubscription,
+  MAX_SEEN_IDS,
   onEvent,
+  rememberDelivered,
   receiveEvent,
   SIGNATURE_HEADER,
   signEventBody,
   verifyEventSignature,
+  wasDelivered,
 } from './receiver'
 
 const SECRET = 'evsecret-123'
@@ -28,12 +32,16 @@ const event = (id = 'ev-1') => ({
   data: { pingId: '1' },
 })
 
-async function deliver(body: string, options: { signature?: string | null; delivery?: string; method?: string } = {}) {
+async function deliver(
+  body: string,
+  options: { signature?: string | null; delivery?: string; method?: string; nowMs?: number } = {},
+) {
+  const nowMs = options.nowMs ?? NOW_MS
   const headers = new Headers({ 'content-type': 'application/json' })
-  const signature = options.signature === undefined ? await signEventBody(SECRET, body, NOW_S) : options.signature
+  const signature = options.signature === undefined ? await signEventBody(SECRET, body, Math.floor(nowMs / 1000)) : options.signature
   if (signature) headers.set(SIGNATURE_HEADER, signature)
   if (options.delivery) headers.set(DELIVERY_HEADER, options.delivery)
-  return receiveEvent(new Request(URL_, { method: options.method ?? 'POST', headers, body }), ctx)
+  return receiveEvent(new Request(URL_, { method: options.method ?? 'POST', headers, body }), { secret: SECRET, now: () => nowMs })
 }
 
 beforeEach(() => {
@@ -125,6 +133,35 @@ describe('receiveEvent', () => {
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ status: 'duplicate' })
     expect(handler).toHaveBeenCalledTimes(1)
+  })
+
+  it('forgets a delivered id after 24 hours and delivers it again', async () => {
+    const handler = vi.fn()
+    onEvent('rflgd.demo.ping.sent', handler)
+    await deliver(JSON.stringify(event()))
+    expect(await (await deliver(JSON.stringify(event()), { nowMs: NOW_MS + DEDUP_TTL_MS })).json()).toEqual({ status: 'duplicate' })
+    expect(await (await deliver(JSON.stringify(event()), { nowMs: NOW_MS + DEDUP_TTL_MS + 1 })).json()).toEqual({ status: 'delivered' })
+    expect(handler).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps at most MAX_SEEN_IDS delivered ids, forgetting the oldest first', () => {
+    rememberDelivered('first', NOW_MS)
+    for (let i = 0; i < MAX_SEEN_IDS; i++) rememberDelivered(`ev-${i}`, NOW_MS + i)
+    expect(wasDelivered('first', NOW_MS + MAX_SEEN_IDS)).toBe(false)
+    expect(wasDelivered('ev-0', NOW_MS + MAX_SEEN_IDS)).toBe(true)
+    expect(wasDelivered(`ev-${MAX_SEEN_IDS - 1}`, NOW_MS + MAX_SEEN_IDS)).toBe(true)
+  })
+
+  it('sweeps expired ids at most once a minute, from the oldest', () => {
+    rememberDelivered('old', NOW_MS)
+    rememberDelivered('young', NOW_MS + DEDUP_TTL_MS)
+    // Within the sweep interval the expired id stays in the map but no longer counts.
+    rememberDelivered('x', NOW_MS + DEDUP_TTL_MS + 1)
+    expect(wasDelivered('old', NOW_MS + DEDUP_TTL_MS + 1)).toBe(false)
+    expect(wasDelivered('young', NOW_MS + DEDUP_TTL_MS + 1)).toBe(true)
+    // Past the interval, the next insert drops it and stops at the first live id.
+    rememberDelivered('y', NOW_MS + DEDUP_TTL_MS + 60_001)
+    expect(wasDelivered('young', NOW_MS + DEDUP_TTL_MS + 60_001)).toBe(true)
   })
 
   it('answers 500 when a handler throws, logs without body or secret, and lets the retry through', async () => {
