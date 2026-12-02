@@ -29,6 +29,9 @@ describe('parseRef', () => {
     ['a query', 'rflgd://acme/crm/customer/42?x=1'],
     ['a fragment', 'rflgd://acme/crm/customer/42#x'],
     ['a broken percent sequence', 'rflgd://acme/crm/customer/4%ZZ'],
+    ['a raw control character in the id', 'rflgd://acme/crm/customer/4\u00012'],
+    ['an encoded control character in the id', 'rflgd://acme/crm/customer/4%002'],
+    ['an encoded newline in the id', 'rflgd://acme/crm/customer/4%0A2'],
   ])('refuses %s with RefError invalid_ref', (_label, ref) => {
     expect(() => parseRef(ref)).toThrow(RefError)
     expect(() => parseRef(ref)).toThrow(expect.objectContaining({ status: 400, code: 'invalid_ref' }))
@@ -51,6 +54,7 @@ describe('buildRef', () => {
     ['app', { tenant: 'acme', app: '', kind: 'customer', id: '1' }],
     ['kind', { tenant: 'acme', app: 'crm', kind: 'cust omer', id: '1' }],
     ['id', { tenant: 'acme', app: 'crm', kind: 'customer', id: '' }],
+    ['id with a control character', { tenant: 'acme', app: 'crm', kind: 'customer', id: 'a\u0000b' }],
   ])('refuses a bad %s', (_segment, input) => {
     expect(() => buildRef(input)).toThrow(expect.objectContaining({ code: 'invalid_ref' }))
   })

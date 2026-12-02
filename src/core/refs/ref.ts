@@ -33,8 +33,10 @@ export class RefError extends Error {
 
 const SLUG = /^[a-z0-9-]+$/
 const KIND = /^[a-z0-9_-]+$/
-/** The encoded id: anything but a segment separator, query, fragment or whitespace. */
-const ENCODED_ID = /^[^/?#\s]+$/
+/** The encoded id: anything but a segment separator, query, fragment, whitespace or control character. */
+const ENCODED_ID = /^[^/?#\s\x00-\x1f\x7f]+$/
+// eslint-disable-next-line no-control-regex
+const CONTROL = /[\x00-\x1f\x7f]/
 
 const invalid = (reason: string) => new RefError(`invalid ref: ${reason}`, 400, 'invalid_ref')
 
@@ -54,6 +56,7 @@ export function parseRef(ref: string): Ref {
   } catch {
     throw invalid('id encoding')
   }
+  if (CONTROL.test(id)) throw invalid('id control character')
   return { tenant, app, kind, id }
 }
 
@@ -62,7 +65,7 @@ export function buildRef({ tenant, app, kind, id }: Ref): string {
   if (!SLUG.test(tenant)) throw invalid('tenant')
   if (!SLUG.test(app)) throw invalid('app')
   if (!KIND.test(kind)) throw invalid('kind')
-  if (typeof id !== 'string' || id.length === 0) throw invalid('id')
+  if (typeof id !== 'string' || id.length === 0 || CONTROL.test(id)) throw invalid('id')
   return `${REF_SCHEME}${tenant}/${app}/${kind}/${encodeURIComponent(id)}`
 }
 
