@@ -24,6 +24,7 @@ const legacyPaths = [
   'api/oidc-backchannel-logout',
   'api/oauth-protected-resource',
   'api/rflgd-events',
+  'api/rflgd-resolve',
   'notifications/notifier',
   'notifications/blocks',
   'settings',
@@ -32,6 +33,7 @@ const legacyPaths = [
   'directory',
   'interop',
   'events',
+  'refs',
 ]
 
 export default defineConfig([

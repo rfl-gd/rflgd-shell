@@ -106,6 +106,50 @@ Configure the app's identity:
   optional `eventsSecret` and checks the route. Details in
   [the contract](docs/contract.md#events-apirflgdevents-createeventpublisher-since-300-alpha2).
 
+- **Interop: references between apps.** `3.0.0` adds the last part of the
+  contract: `rflgd://<tenant-slug>/<app-key>/<kind>/<id>` names an entity of
+  one app, `@reflagged/shell/refs` parses and builds it (`parseRef`,
+  `buildRef`, `isCanonicalKind`; the contract reserves `customer`, `person`,
+  `project`), and every app answers what its references point at.
+
+  ```ts
+  // app/api/rflgd/resolve/route.ts — required of every app on 3.0
+  import { onResolve } from '@reflagged/shell/refs'
+  onResolve('customer', async (id, { principal }) => {
+    const c = await customers.visibleTo(principal.sub, id)
+    return c && { title: c.name, url: `${baseUrl}/customers/${id}`, summary: c.city, updatedAt: c.updatedAt }
+  })
+  export { GET, dynamic, runtime } from '@reflagged/shell/api/rflgd-resolve'
+  ```
+
+  ```ts
+  // Following a reference from another app, as the signed-in person
+  import { resolveRef } from '@reflagged/shell/interop'
+  const hit = await resolveRef(session, 'rflgd://acme/crm/customer/42') // { ref, kind, title, url, summary?, updatedAt? } | null
+  ```
+
+  The route checks the caller's platform token first (401), then the
+  reference (400 `invalid_ref`, `foreign_tenant`, `foreign_app`), and answers
+  404 alike for an unknown entity and one the person may not see.
+  `resolveRef` finds the app's base URL in the tenant from the person's shell
+  info, exchanges a token for it and caches answers for 60 s.
+
+  **What an app wires for interop on 3.0** (all three routes are required;
+  `describeInteropContract({ handle, origin, issuer, eventsSecret,
+  platformToken })` in `./testing` checks them, and the module check runs it):
+
+  | Route file | Export from | Environment |
+  |------------|-------------|-------------|
+  | `app/.well-known/oauth-protected-resource/route.ts` | `@reflagged/shell/api/oauth-protected-resource` | `RFLGD_INTEROP_SCOPES` (optional, default `read`) |
+  | `app/api/rflgd/events/route.ts` (+ `onEvent`) | `@reflagged/shell/api/rflgd-events` | `RFLGD_EVENTS_SECRET` |
+  | `app/api/rflgd/resolve/route.ts` (+ `onResolve`) | `@reflagged/shell/api/rflgd-resolve` | `NEXT_PUBLIC_RFLGD_APP_KEY` (already set for the shell) |
+
+  Middleware and auth gates leave `/.well-known/*` and `/api/rflgd/*` alone.
+  Nothing else changes for an app: the 2.x entries, routes and components are
+  the same, so the bump to 3.0.0 is `package.json` and the lockfile; an app
+  that adds none of the routes runs as before and takes no part in interop.
+  Details in [the contract](docs/contract.md#refs-apirflgdresolve-parseref-resolveref-since-300).
+
 ## Changes in 2.2
 
 - **Back-channel logout.** The platform ends a module's sessions when
