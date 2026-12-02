@@ -23,6 +23,7 @@ const legacyPaths = [
   'api/shell-info',
   'api/oidc-backchannel-logout',
   'api/oauth-protected-resource',
+  'api/rflgd-events',
   'notifications/notifier',
   'notifications/blocks',
   'settings',
@@ -30,6 +31,7 @@ const legacyPaths = [
   'secrets.browser',
   'directory',
   'interop',
+  'events',
 ]
 
 export default defineConfig([
