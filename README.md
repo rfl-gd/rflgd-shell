@@ -39,6 +39,39 @@ Configure the app's identity:
   [Outside Next.js](#outside-nextjs-vite-hono-remix)). Without a provider the
   components fall back to the env vars above.
 
+## Changes in 3.0
+
+- **Interop: apps call each other as the signed-in person.** `3.0.0-alpha.1`
+  adds the identity part of the Interop contract (the platform exchanges the
+  person's access token for a five-minute JWT bound to one target app). Three
+  pieces, all in `@reflagged/shell/interop` (and `./core`):
+
+  ```ts
+  // app/.well-known/oauth-protected-resource/route.ts — required of apps that offer tools or APIs
+  export { GET, dynamic, runtime } from '@reflagged/shell/api/oauth-protected-resource'
+  ```
+
+  ```ts
+  // An MCP or API route another app calls
+  import { verifyPlatformToken } from '@reflagged/shell/interop'
+  const auth = await verifyPlatformToken(req, { audience: process.env.NEXT_PUBLIC_SERVER_URL! })
+  if (auth instanceof Response) return auth // 401 with the RFC 9728 challenge, or 403 insufficient_scope
+  // auth.sub, auth.orgSlug, auth.orgRole, auth.scope, auth.azp, auth.actor?.sub
+  ```
+
+  ```ts
+  // Calling another app from a route or server action
+  import { fetchAsPerson } from '@reflagged/shell/interop'
+  const session = await sessions.load(req)
+  const res = await fetchAsPerson(session!, 'https://memory.example.test', 'https://memory.example.test/api/mcp', { method: 'POST', body })
+  ```
+
+  `scopes_supported` of the metadata comes from `RFLGD_INTEROP_SCOPES` (default
+  `read`). `describeInteropContract` in `./testing` checks the new route. The
+  major version marks the new required route; apps on 2.x run unchanged and
+  take no part in interop. Details in [the contract](docs/contract.md#interop-since-300-alpha1).
+  Pre-releases are published under the npm tag `next` and not rolled out.
+
 ## Changes in 2.2
 
 - **Back-channel logout.** The platform ends a module's sessions when
@@ -103,7 +136,8 @@ Configure the app's identity:
 | `@reflagged/shell/react` | Components (`BrandSwitcher`, `TenantTheme`, `ServiceIcon`, `NotificationBell`, `ImpersonationCapsule`) and `ShellProvider` |
 | `@reflagged/shell/next` | Next middleware and route handlers wrapping the core |
 | `@reflagged/shell/payload` | Payload auth strategy (`createOidcStrategy`, `nextauthStrategy`) |
-| `@reflagged/shell/testing` | Test-only: `sessionStoreConformance`, `describeShellContract` (imports `vitest`) |
+| `@reflagged/shell/interop` | `exchangeToken`, `fetchAsPerson`, `verifyPlatformToken`, `protectedResourceMetadata` (also on `./core`) |
+| `@reflagged/shell/testing` | Test-only: `sessionStoreConformance`, `describeShellContract`, `describeInteropContract` (imports `vitest`) |
 
 The pre-2.0 paths keep working unchanged:
 
@@ -465,7 +499,9 @@ vitest suite, `describeShellContract` the app's routes (see
 
 Bump `version` in `package.json`, commit, then `git tag vX.Y.Z && git push --tags`.
 `publish.yml` builds `dist/`, typechecks, checks the tag matches `version` and
-puts it on npm (needs the `NPM_TOKEN` repo secret); `fan-out.yml` then opens a
+puts it on npm (needs the `NPM_TOKEN` repo secret); a pre-release
+(`vX.Y.Z-alpha.N`) goes under the npm tag `next`, never `latest`, and
+`fan-out.yml` skips it. For a release, `fan-out.yml` then opens a
 bump PR in every `rfl-gd` repo whose root `package.json` depends on this package and merges it
 unless the bump breaks a CI job that passes on the repo's default branch (a
 main that is red already does not block it; no CI at all merges, too). Re-run
