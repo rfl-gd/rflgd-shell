@@ -27,8 +27,8 @@ export const MAX_SEEN_IDS = 10_000
 /** Expired ids are swept at most this often; the cap is enforced on every insert. */
 const SWEEP_INTERVAL_MS = 60_000
 
-/** An event is a few hundred bytes; anything far larger is not one. */
-const MAX_BODY_BYTES = 64 * 1024
+/** An event is a few hundred bytes; anything far larger is not one and is refused before any signature work. */
+export const MAX_BODY_BYTES = 64 * 1024
 
 export type EventDelivery = { deliveryId: string | null }
 export type EventHandler = (event: RflgdEvent, delivery: EventDelivery) => void | Promise<void>
@@ -157,22 +157,45 @@ export async function verifyEventSignature(
 }
 
 /**
+ * The body as text, or null once it exceeds `limit` bytes. Read in chunks, so
+ * a body without (or with a wrong) `Content-Length` is never held or signed whole.
+ */
+async function readBodyWithin(req: Request, limit: number): Promise<string | null> {
+  if (Number(req.headers.get('content-length') ?? 0) > limit) return null
+  if (!req.body) return ''
+  const reader = req.body.getReader()
+  const chunks: Uint8Array[] = []
+  let size = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    size += value.byteLength
+    if (size > limit) {
+      await reader.cancel()
+      return null
+    }
+    chunks.push(value)
+  }
+  return new Blob(chunks as BlobPart[]).text()
+}
+
+/**
  * Answers 200 `{status}` (`delivered`, `duplicate`, `ignored`), 401
  * `invalid_signature`, 400 `invalid_event`, 410 `subscription_ended` when a
  * handler throws `EndSubscription`, 500 `handler_failed` when one throws
- * anything else (the platform retries), 405 for other methods. The `id` is
+ * anything else (the platform retries), 413 `payload_too_large` over
+ * `MAX_BODY_BYTES`, 405 for other methods. The `id` is
  * remembered only after every handler succeeded, so a retry reaches them again.
  */
 export async function receiveEvent(req: Request, ctx: EventReceiverContext): Promise<Response> {
   if (req.method !== 'POST') return jsonResponse({ error: 'method_not_allowed' }, 405)
   const now = ctx.now ?? Date.now
 
-  if (Number(req.headers.get('content-length') ?? 0) > MAX_BODY_BYTES) return jsonResponse({ error: 'invalid_event' }, 400)
-  const body = await req.text().catch(() => '')
+  const body = await readBodyWithin(req, MAX_BODY_BYTES).catch(() => '')
+  if (body === null) return jsonResponse({ error: 'payload_too_large' }, 413)
   if (!(await verifyEventSignature(req.headers.get(SIGNATURE_HEADER), body, ctx.secret, now()))) {
     return jsonResponse({ error: 'invalid_signature' }, 401)
   }
-  if (body.length > MAX_BODY_BYTES) return jsonResponse({ error: 'invalid_event' }, 400)
 
   let parsed: unknown
   try {

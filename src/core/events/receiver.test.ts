@@ -6,6 +6,7 @@ import {
   DEDUP_TTL_MS,
   DELIVERY_HEADER,
   EndSubscription,
+  MAX_BODY_BYTES,
   MAX_SEEN_IDS,
   onEvent,
   rememberDelivered,
@@ -123,6 +124,45 @@ describe('receiveEvent', () => {
     const res = await deliver(body)
     expect(res.status).toBe(400)
     expect(await res.json()).toEqual({ error: 'invalid_event' })
+  })
+
+  it('answers 413 for a body over 64 KiB before computing any HMAC, with and without Content-Length', async () => {
+    const sign = vi.spyOn(crypto.subtle, 'sign')
+    const big = JSON.stringify({ ...event(), data: { pad: 'x'.repeat(MAX_BODY_BYTES) } })
+    const signature = `t=${NOW_S},v1=${'a'.repeat(64)}`
+    const headers = { [SIGNATURE_HEADER]: signature }
+    const bytes = new TextEncoder().encode(big)
+    const chunked = new Request(URL_, {
+      method: 'POST',
+      headers,
+      body: new ReadableStream({
+        start(controller) {
+          controller.enqueue(bytes.subarray(0, 1000))
+          controller.enqueue(bytes.subarray(1000))
+          controller.close()
+        },
+      }),
+      // @ts-expect-error duplex is required for a stream body but missing from the lib types
+      duplex: 'half',
+    })
+    expect(chunked.headers.get('content-length')).toBeNull()
+    const streamed = await receiveEvent(chunked, ctx)
+    expect(streamed.status).toBe(413)
+    expect(await streamed.json()).toEqual({ error: 'payload_too_large' })
+    const declared = await receiveEvent(
+      new Request(URL_, { method: 'POST', headers: { ...headers, 'content-length': String(MAX_BODY_BYTES + 1) }, body: '{}' }),
+      ctx,
+    )
+    expect(declared.status).toBe(413)
+    expect(sign).not.toHaveBeenCalled()
+  })
+
+  it('accepts a body of exactly 64 KiB', async () => {
+    onEvent('*', vi.fn())
+    const pad = 'x'.repeat(MAX_BODY_BYTES - JSON.stringify({ ...event(), data: { pad: '' } }).length)
+    const body = JSON.stringify({ ...event(), data: { pad } })
+    expect(new TextEncoder().encode(body).byteLength).toBe(MAX_BODY_BYTES)
+    expect((await deliver(body)).status).toBe(200)
   })
 
   it('answers duplicate for a second delivery of the same id and runs the handler once', async () => {
