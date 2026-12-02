@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server.js'
 import { loadOidcEnv } from '../core/auth/oidc-config'
 import { cookieSessionStore } from '../core/cookie-session-store'
 import { parseSetCookie } from '../core/http'
+import type { ProtectedResourceContext } from '../core/auth/platform-token'
 import type { OidcContext } from '../core/oidc-signin'
 import type { ShellInfoContext } from '../core/shell-info'
 
@@ -17,6 +18,19 @@ export function shellInfoContext(): ShellInfoContext | null {
   const env = loadOidcEnv()
   if (!env) return null
   return { platformUrl: env.issuer.replace(/\/oidc\/?$/, ''), sessions: cookieSessionStore(env) }
+}
+
+/**
+ * The protected-resource metadata context from the environment, or null when
+ * unconfigured: this app's base URL as the resource, the platform as the
+ * authorization server, `RFLGD_INTEROP_SCOPES` (space-separated, `read` by
+ * default) as the scopes its tools understand.
+ */
+export function protectedResourceContext(): ProtectedResourceContext | null {
+  const env = loadOidcEnv()
+  if (!env) return null
+  const scopes = (process.env.RFLGD_INTEROP_SCOPES ?? '').split(/\s+/).filter(Boolean)
+  return { resource: env.baseUrl, issuer: env.issuer, scopesSupported: scopes.length ? scopes : ['read'] }
 }
 
 /**

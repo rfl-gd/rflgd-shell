@@ -22,6 +22,7 @@ const legacyPaths = [
   'api/oidc-signout',
   'api/shell-info',
   'api/oidc-backchannel-logout',
+  'api/oauth-protected-resource',
   'notifications/notifier',
   'notifications/blocks',
   'settings',

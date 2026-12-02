@@ -82,6 +82,11 @@
       "import": "./dist/api/oidc-backchannel-logout.js",
       "default": "./dist/api/oidc-backchannel-logout.js"
     },
+    "./api/oauth-protected-resource": {
+      "types": "./dist/api/oauth-protected-resource.d.ts",
+      "import": "./dist/api/oauth-protected-resource.js",
+      "default": "./dist/api/oauth-protected-resource.js"
+    },
     "./package.json": "./package.json",
     "./components/ServiceIcon": {
       "types": "./dist/components/ServiceIcon.d.ts",
