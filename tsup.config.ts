@@ -28,6 +28,7 @@ const legacyPaths = [
   'secrets',
   'secrets.browser',
   'directory',
+  'interop',
 ]
 
 export default defineConfig([

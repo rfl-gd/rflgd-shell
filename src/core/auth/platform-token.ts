@@ -5,13 +5,11 @@
  * at the platform), `verifyPlatformToken` accepts such a JWT on the target's
  * side, and `protectedResourceMetadata` is the target's RFC 9728 document that
  * names the platform as its authorization server.
- *
- * Not exported yet: a spike behind docs/superpowers/specs/2026-12-03-interop-v0-shell-spike.md.
  */
 import type { JWTPayload } from 'jose'
 
 import { issuerKeys, verifyWithIssuerKeys } from './issuer-keys'
-import { type ClientCredentialsConfig, TokenRequestError } from './client-credentials'
+import { resolveClientCredentials, TokenRequestError } from './client-credentials'
 import type { ShellSession } from '../session-store'
 
 export const TOKEN_EXCHANGE_GRANT = 'urn:ietf:params:oauth:grant-type:token-exchange'
@@ -22,6 +20,18 @@ const EXCHANGE_SKEW_MS = 30_000
 
 /** Should the platform omit `expires_in`, assume the contract's five minutes. */
 const DEFAULT_EXCHANGED_TOKEN_TTL_S = 300
+
+/** A platform that accepts the connection but never answers must not hold up the module. */
+const DEFAULT_REQUEST_TIMEOUT_MS = 5_000
+
+export type TokenExchangeOptions = {
+  /** The module's OIDC client; `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` when omitted. */
+  issuer?: string
+  clientId?: string
+  clientSecret?: string
+  fetch?: typeof fetch
+  requestTimeoutMs?: number
+}
 
 /**
  * `resource` as sent to the platform and expected back in `aud`: an absolute
@@ -66,14 +76,21 @@ function tokenCache(): Map<string, CachedToken> {
  * Token exchange with the module's own OIDC client (`resolveClientCredentials`).
  * Keyed by the session's `sub` and the resource: the exchanged token carries no
  * more than the person's standing in this tenant, which is the same for every
- * session of the person on this instance.
+ * session of the person on this instance. An incomplete client makes every
+ * call reject with `TokenRequestError` `not_configured`.
  */
-export function createTokenExchange(config: ClientCredentialsConfig, doFetch: typeof fetch = fetch): TokenExchange {
+export function createTokenExchange(options: TokenExchangeOptions = {}): TokenExchange {
+  const config = resolveClientCredentials(options)
+  const baseFetch = options.fetch ?? fetch
+  const timeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
+  const doFetch: typeof fetch = (input, init) => baseFetch(input, { ...init, signal: AbortSignal.timeout(timeoutMs) })
   const cache = tokenCache()
+  const clientId = config?.clientId ?? ''
   const cacheKey = (session: ShellSession, resource: string, scope?: string) =>
-    `${config.clientId}\n${session.sub}\n${resource}\n${scope ?? ''}`
+    `${clientId}\n${session.sub}\n${resource}\n${scope ?? ''}`
 
   async function exchange(session: ShellSession, resource: string, scope?: string): Promise<CachedToken> {
+    if (!config) throw new TokenRequestError('OIDC client for the token exchange is not configured', 503, 'not_configured')
     if (!session.accessToken) throw new TokenRequestError('session carries no access token', 401, 'no_subject_token')
     const body = new URLSearchParams({
       grant_type: TOKEN_EXCHANGE_GRANT,
@@ -136,10 +153,23 @@ export function createTokenExchange(config: ClientCredentialsConfig, doFetch: ty
     },
 
     reset() {
-      for (const key of cache.keys()) if (key.startsWith(`${config.clientId}\n`)) cache.delete(key)
+      for (const key of cache.keys()) if (key.startsWith(`${clientId}\n`)) cache.delete(key)
     },
   }
 }
+
+let defaultExchange: TokenExchange | null = null
+/** Memoised once the environment holds a complete client, so a later-set env is not locked out. */
+const defaults = () =>
+  defaultExchange ?? (resolveClientCredentials({}) ? (defaultExchange = createTokenExchange()) : createTokenExchange())
+
+/** `exchangeToken` with the module client from the environment (design 5.5). */
+export const exchangeToken: TokenExchange['exchangeToken'] = (session, resourceUrl, options) =>
+  defaults().exchangeToken(session, resourceUrl, options)
+
+/** `fetchAsPerson` with the module client from the environment. */
+export const fetchAsPerson: TokenExchange['fetchAsPerson'] = (session, resourceUrl, input, init) =>
+  defaults().fetchAsPerson(session, resourceUrl, input, init)
 
 /** The person an exchanged platform token speaks for, as the target app sees it. */
 export type PlatformPrincipal = {
@@ -150,6 +180,8 @@ export type PlatformPrincipal = {
   scope: string[]
   /** OIDC client id of the calling app (`azp`). */
   azp: string
+  /** The platform admin impersonating the person (`act.sub`, RFC 8693 §4.1); absent without impersonation. */
+  actor?: { sub: string }
   /** Every claim of the token, for apps that need more than the typed fields. */
   claims: JWTPayload
 }
@@ -229,7 +261,7 @@ export async function verifyPlatformToken(
   if (missing.length) return unauthorizedResponse(audience, 'insufficient_scope', `scope ${missing.join(' ')} required`)
 
   try {
-    return {
+    const principal: PlatformPrincipal = {
       sub: requiredString(claims, 'sub'),
       orgSlug: requiredString(claims, 'org_slug'),
       orgRole: typeof claims.org_role === 'string' ? claims.org_role : null,
@@ -237,6 +269,11 @@ export async function verifyPlatformToken(
       azp: requiredString(claims, 'azp'),
       claims,
     }
+    if (claims.act !== undefined) {
+      if (!claims.act || typeof claims.act !== 'object') throw new Error('act malformed')
+      principal.actor = { sub: requiredString(claims.act as JWTPayload, 'sub') }
+    }
+    return principal
   } catch (error) {
     return unauthorizedResponse(audience, 'invalid_token', error instanceof Error ? error.message : 'claims incomplete')
   }

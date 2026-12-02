@@ -110,6 +110,11 @@
       "import": "./dist/directory.js",
       "default": "./dist/directory.js"
     },
+    "./interop": {
+      "types": "./dist/interop.d.ts",
+      "import": "./dist/interop.js",
+      "default": "./dist/interop.js"
+    },
     "./notifications/blocks": {
       "types": "./dist/notifications/blocks.d.ts",
       "import": "./dist/notifications/blocks.js",

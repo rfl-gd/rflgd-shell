@@ -2,10 +2,10 @@ import { exportJWK, generateKeyPair, SignJWT, type JWTPayload, type KeyLike } fr
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ShellSession } from '../session-store'
-import type { ClientCredentialsConfig } from './client-credentials'
 import {
   ACCESS_TOKEN_TYPE,
   createTokenExchange,
+  exchangeToken,
   protectedResourceMetadata,
   protectedResourceMetadataUrl,
   TOKEN_EXCHANGE_GRANT,
@@ -17,12 +17,7 @@ const ISSUER = 'https://id.example.test/oidc'
 const TARGET = 'https://memory.example.test'
 const CALLER = 'https://crm.example.test'
 
-const config: ClientCredentialsConfig = {
-  issuer: ISSUER,
-  clientId: 'crm-client',
-  clientSecret: 'crm-secret',
-  baseUrl: 'https://id.example.test',
-}
+const config = { issuer: ISSUER, clientId: 'crm-client', clientSecret: 'crm-secret' }
 
 const session: ShellSession = {
   sub: 'person-1',
@@ -57,7 +52,7 @@ async function platformJwt(claims: JWTPayload = {}, key: KeyLike = signingKey, k
 }
 
 /** In-process issuer and target app: every request the helpers make goes through here. */
-type Seen = { tokenRequests: URLSearchParams[]; tokenAuth: (string | null)[]; targetTokens: string[] }
+type Seen = { tokenRequests: URLSearchParams[]; tokenAuth: (string | null)[]; targetTokens: string[]; targetHeaders: Headers[] }
 let seen: Seen
 let targetAnswers: ((token: string) => Response)[]
 let issuedTtl: number | undefined = 300
@@ -93,8 +88,10 @@ beforeAll(async () => {
         })
       }
       if (href.startsWith(`${TARGET}/`)) {
-        const token = (new Headers(init?.headers).get('authorization') ?? '').replace(/^Bearer /, '')
+        const headers = new Headers(init?.headers)
+        const token = (headers.get('authorization') ?? '').replace(/^Bearer /, '')
         seen.targetTokens.push(token)
+        seen.targetHeaders.push(headers)
         const answer = targetAnswers.shift()
         return answer ? answer(token) : Response.json({ ok: true })
       }
@@ -107,7 +104,7 @@ afterAll(() => vi.unstubAllGlobals())
 
 let exchange: TokenExchange
 beforeEach(() => {
-  seen = { tokenRequests: [], tokenAuth: [], targetTokens: [] }
+  seen = { tokenRequests: [], tokenAuth: [], targetTokens: [], targetHeaders: [] }
   targetAnswers = []
   issuedTtl = 300
   exchange = createTokenExchange(config)
@@ -115,6 +112,7 @@ beforeEach(() => {
 afterEach(() => {
   exchange.reset()
   vi.useRealTimers()
+  vi.unstubAllEnvs()
 })
 
 describe('exchangeToken (a)', () => {
@@ -214,6 +212,41 @@ describe('exchangeToken (a)', () => {
     expect(res.status).toBe(403)
     expect(seen.tokenRequests).toHaveLength(1)
   })
+
+  it('createTokenExchange reads the module client from the environment', async () => {
+    vi.stubEnv('OIDC_ISSUER', ISSUER)
+    vi.stubEnv('OIDC_CLIENT_ID', 'crm-client')
+    vi.stubEnv('OIDC_CLIENT_SECRET', 'crm-secret')
+    const token = await createTokenExchange().exchangeToken(session, TARGET)
+    expect(seen.tokenAuth[0]).toBe(`Basic ${btoa('crm-client:crm-secret')}`)
+    expect(token.split('.')).toHaveLength(3)
+  })
+
+  it('the module-level exchangeToken uses the environment client', async () => {
+    vi.stubEnv('OIDC_ISSUER', ISSUER)
+    vi.stubEnv('OIDC_CLIENT_ID', 'crm-client')
+    vi.stubEnv('OIDC_CLIENT_SECRET', 'crm-secret')
+    expect((await exchangeToken(session, TARGET)).split('.')).toHaveLength(3)
+    expect(seen.tokenRequests).toHaveLength(1)
+  })
+
+  it('rejects with not_configured when the client is incomplete', async () => {
+    vi.stubEnv('OIDC_CLIENT_SECRET', '')
+    await expect(createTokenExchange({ issuer: ISSUER, clientId: 'c' }).exchangeToken(session, TARGET)).rejects.toMatchObject({
+      name: 'TokenRequestError',
+      status: 503,
+      code: 'not_configured',
+    })
+    expect(seen.tokenRequests).toHaveLength(0)
+  })
+
+  it('fetchAsPerson keeps headers given as a Headers object', async () => {
+    await exchange.fetchAsPerson(session, TARGET, `${TARGET}/api/mcp`, {
+      headers: new Headers({ 'content-type': 'application/json' }),
+    })
+    expect(seen.targetHeaders[0].get('content-type')).toBe('application/json')
+    expect(seen.targetHeaders[0].get('authorization')).toMatch(/^Bearer /)
+  })
 })
 
 describe('verifyPlatformToken (b)', () => {
@@ -269,6 +302,25 @@ describe('verifyPlatformToken (b)', () => {
     expect(await res.json()).toEqual({ error: 'invalid_token' })
   })
 
+  it('passes an impersonating admin through as actor (act.sub, RFC 8693 §4.1)', async () => {
+    const result = await verify(await platformJwt({ act: { sub: 'admin-7' } }))
+    expect(result).toMatchObject({ sub: 'person-1', actor: { sub: 'admin-7' } })
+    expect((await verify(await platformJwt())) as object).not.toHaveProperty('actor')
+  })
+
+  it('refuses an act claim without a sub', async () => {
+    const res = (await verify(await platformJwt({ act: { role: 'admin' } }))) as Response
+    expect(res).toBeInstanceOf(Response)
+    expect(res.status).toBe(401)
+  })
+
+  it.each(['bearer %s', 'Bearer  %s'])('accepts the scheme written as "%s"', async (shape) => {
+    const req = new Request(`${TARGET}/api/mcp`, {
+      headers: { authorization: shape.replace('%s', await platformJwt()) },
+    })
+    expect(await verifyPlatformToken(req, { audience: TARGET, issuer: ISSUER })).toMatchObject({ sub: 'person-1' })
+  })
+
   it('answers 403 insufficient_scope when a required scope is missing', async () => {
     const res = (await verify(await platformJwt({ scope: 'read' }), { requiredScope: ['write'] })) as Response
     expect(res.status).toBe(403)
@@ -284,7 +336,6 @@ describe('verifyPlatformToken (b)', () => {
     vi.stubEnv('OIDC_ISSUER', ISSUER)
     const result = await verifyPlatformToken(request(await platformJwt()), { audience: TARGET })
     expect(result).toMatchObject({ sub: 'person-1' })
-    vi.unstubAllEnvs()
   })
 })
 
