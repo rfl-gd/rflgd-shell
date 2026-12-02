@@ -90,9 +90,9 @@ export function createTokenExchange(options: TokenExchangeOptions = {}): TokenEx
   const platformFetch: typeof fetch = (input, init) =>
     doFetch(input, { ...init, signal: AbortSignal.timeout(timeoutMs) })
   const cache = tokenCache()
-  const clientId = config?.clientId ?? ''
+  const keyPrefix = `${config?.issuer ?? ''}\n${config?.clientId ?? ''}\n`
   const cacheKey = (session: ShellSession, resource: string, scope?: string) =>
-    `${clientId}\n${session.sub}\n${resource}\n${scope ?? ''}`
+    `${keyPrefix}${session.sub}\n${resource}\n${scope ?? ''}`
 
   async function exchange(session: ShellSession, resource: string, scope?: string): Promise<CachedToken> {
     if (!config) throw new TokenRequestError('OIDC client for the token exchange is not configured', 503, 'not_configured')
@@ -169,7 +169,7 @@ export function createTokenExchange(options: TokenExchangeOptions = {}): TokenEx
     },
 
     reset() {
-      for (const key of cache.keys()) if (key.startsWith(`${clientId}\n`)) cache.delete(key)
+      for (const key of cache.keys()) if (key.startsWith(keyPrefix)) cache.delete(key)
     },
   }
 }

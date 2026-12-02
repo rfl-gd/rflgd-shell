@@ -14,6 +14,7 @@ import {
 } from './platform-token'
 
 const ISSUER = 'https://id.example.test/oidc'
+const OTHER_ISSUER = 'https://id-staging.example.test/oidc'
 const TARGET = 'https://memory.example.test'
 const CALLER = 'https://crm.example.test'
 
@@ -80,7 +81,7 @@ beforeAll(async () => {
         jwksFetches++
         return Response.json({ keys: servedKeys })
       }
-      if (href === `${ISSUER}/token`) {
+      if (href === `${ISSUER}/token` || href === `${OTHER_ISSUER}/token`) {
         const form = new URLSearchParams(String(init?.body))
         seen.tokenRequests.push(form)
         seen.tokenAuth.push(new Headers(init?.headers).get('authorization'))
@@ -172,6 +173,12 @@ describe('exchangeToken (a)', () => {
     expect(results.map((r) => r.status)).toEqual(['rejected', 'rejected'])
     expect(seen.tokenRequests).toHaveLength(1)
     await expect(exchange.exchangeToken(stale, TARGET)).rejects.toMatchObject({ code: 'invalid_grant' })
+    expect(seen.tokenRequests).toHaveLength(2)
+  })
+
+  it('keeps tokens of the same client at different issuers apart', async () => {
+    await exchange.exchangeToken(session, TARGET)
+    await createTokenExchange({ ...config, issuer: OTHER_ISSUER }).exchangeToken(session, TARGET)
     expect(seen.tokenRequests).toHaveLength(2)
   })
 
