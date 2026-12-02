@@ -3,7 +3,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 import { createTokenExchange } from '../auth/platform-token'
 import type { ShellSession } from '../session-store'
-import { clearResolveCache, resolveRef } from './client'
+import { clearResolveCache, MAX_CACHED_REFS, resolveRef } from './client'
 
 const ISSUER = 'https://id.example.test/oidc'
 const PLATFORM = 'https://id.example.test'
@@ -122,6 +122,18 @@ describe('resolveRef', () => {
     await resolveRef(session, 'rflgd://acme/crm/customer/42', config)
     expect(calls.resolves).toHaveLength(4)
     expect(calls.shellMe).toBe(3)
+  })
+
+  it('drops expired answers on write and keeps at most MAX_CACHED_REFS', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const cache = (globalThis as unknown as Record<symbol, { refs: Map<string, unknown> }>)[Symbol.for('rflgd.shell.resolved-refs')]
+    await resolveRef(session, 'rflgd://acme/crm/customer/old', config)
+    vi.setSystemTime(Date.now() + 61_000)
+    await resolveRef(session, 'rflgd://acme/crm/customer/new', config)
+    expect([...cache.refs.keys()]).toEqual([`${session.sub}\nrflgd://acme/crm/customer/new`])
+    for (let i = 0; i < MAX_CACHED_REFS + 5; i++) await resolveRef(session, `rflgd://acme/crm/customer/${i}`, config)
+    expect(cache.refs.size).toBe(MAX_CACHED_REFS)
+    expect(cache.refs.has(`${session.sub}\nrflgd://acme/crm/customer/new`)).toBe(false)
   })
 
   it('returns null for a 404 and caches that too', async () => {

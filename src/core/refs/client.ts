@@ -15,6 +15,9 @@ import type { ResolvedRef } from './resolve'
 
 export const RESOLVE_CACHE_MS = 60_000
 
+/** At most this many answers (and booking lists) are kept; beyond it the oldest entry goes first. */
+export const MAX_CACHED_REFS = 10_000
+
 export type ResolveRefOptions = TokenExchangeOptions & {
   /** The exchange to use; one from `options` (or the environment) otherwise. */
   exchange?: TokenExchange
@@ -40,6 +43,16 @@ function fresh<T>(entry: Cached<T> | undefined): entry is Cached<T> {
   return entry !== undefined && entry.expiresAt > Date.now()
 }
 
+/** Re-inserts `key` (insertion order is time order), drops expired entries and caps the size, like the event dedup. */
+function remember<T>(cache: Map<string, Cached<T>>, key: string, value: T): void {
+  cache.delete(key)
+  cache.set(key, { value, expiresAt: Date.now() + RESOLVE_CACHE_MS })
+  for (const [k, entry] of cache) {
+    if (fresh(entry) && cache.size <= MAX_CACHED_REFS) break
+    cache.delete(k)
+  }
+}
+
 type Booking = { service?: unknown; status?: unknown; url?: unknown }
 
 /** App key → base URL of the ready bookings the person sees, from the platform's shell info. */
@@ -61,7 +74,7 @@ async function appBaseUrls(session: ShellSession, platformUrl: string, doFetch: 
       urls.set(booking.service, normalizeResource(new URL(url).origin + new URL(url).pathname))
     }
   }
-  caches().apps.set(session.sub, { value: urls, expiresAt: Date.now() + RESOLVE_CACHE_MS })
+  remember(caches().apps, session.sub, urls)
   return urls
 }
 
@@ -101,7 +114,7 @@ export async function resolveRef(session: ShellSession, ref: string, options: Re
   if (res.status === 404) {
     // Only the route's own 404 means "unknown or not visible"; an HTML 404 is an app without the route.
     if (body.error !== 'not_found') throw new RefError(`app ${parsed.app} offers no resolve route`, 404, 'unknown_route')
-    caches().refs.set(key, { value: null, expiresAt: Date.now() + RESOLVE_CACHE_MS })
+    remember(caches().refs, key, null)
     return null
   }
   if (!res.ok) {
@@ -115,6 +128,6 @@ export async function resolveRef(session: ShellSession, ref: string, options: Re
   const resolved: ResolvedRef = { ref: canonical, kind: parsed.kind, title: body.title, url }
   if (typeof body.summary === 'string') resolved.summary = body.summary
   if (typeof body.updatedAt === 'string') resolved.updatedAt = body.updatedAt
-  caches().refs.set(key, { value: resolved, expiresAt: Date.now() + RESOLVE_CACHE_MS })
+  remember(caches().refs, key, resolved)
   return resolved
 }
