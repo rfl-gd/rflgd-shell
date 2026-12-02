@@ -226,6 +226,98 @@ platform that cannot be reached or does not answer within the deadline
 `createTokenExchange(options)` builds an instance with explicit client,
 `fetch` or timeout.
 
+### Events (`/api/rflgd/events`, `createEventPublisher`, since 3.0.0-alpha.2)
+
+Apps tell each other what happened through the platform's event channel
+(Interop contract, V2; the platform side is in rflgd-base `docs/INTEGRATION.md`,
+section "Interop: Ereignisse"). An event is a CloudEvents 1.0 envelope in JSON:
+
+| Attribute | Value |
+|-----------|-------|
+| `specversion` | `"1.0"` |
+| `id` | UUID; receivers deduplicate on it |
+| `source` | the publishing app's key |
+| `type` | `rflgd.<app-key>.<entity>.<verb>`, lower case (`rflgd.demo.ping.sent`) |
+| `time` | RFC 3339 |
+| `subject` | optional, a reference `rflgd://<tenant>/<app-key>/<kind>/<id>` |
+| `datacontenttype` | `"application/json"` |
+| `data` | a small object: ids, keys, state. No payloads, texts or amounts |
+| `rflgdtenant` | the tenant's slug. The platform sets it from the booking and overwrites whatever a publisher sends |
+
+#### Receiving: `POST /api/rflgd/events`
+
+Required of every app that subscribes to events (`events.subscribe` in the
+manifest, or a dynamic subscription). The platform delivers one event per
+request, at least once, and signs it with the booking's event secret, which it
+injects as `RFLGD_EVENTS_SECRET`:
+
+```
+X-Rflgd-Signature: t=<unix seconds>,v1=<hex hmac-sha256(secret, "<t>.<body>")>
+X-Rflgd-Delivery: <delivery id>
+```
+
+| Case | Status | Body |
+|------|--------|------|
+| Signature valid, envelope valid, handlers ran | 200 | `{"status":"delivered"}` |
+| An `id` this process has already delivered | 200 | `{"status":"duplicate"}` |
+| No handler registered for the type | 200 | `{"status":"ignored"}` |
+| A handler threw `EndSubscription` | 410 | `{"error":"subscription_ended"}` — the platform ends the subscription |
+| A handler threw anything else | 500 | `{"error":"handler_failed"}` — the platform retries |
+| Header missing or malformed, `t` more than 300 s from now, HMAC wrong | 401 | `{"error":"invalid_signature"}` |
+| Body not JSON, not an envelope, or over 64 KiB | 400 | `{"error":"invalid_event"}` |
+| Any other method | 405 | `{"error":"method_not_allowed"}` |
+| `RFLGD_EVENTS_SECRET` not set (Next route only) | 503 | `{"error":"events-not-configured"}` |
+
+The signature is checked before the body is parsed, in constant time, and
+several `v1=` parts are accepted (secret rotation). Handlers run in order,
+`'*'` first, then the type's; the `id` is remembered only after all of them
+succeeded, so a retry after a 500 reaches them again. Deduplication is per
+process, 24 hours, in memory: **an app with several instances deduplicates on
+`id` itself** (a unique index on the event id, for instance). Nothing of the
+body or the secret is logged; a failed handler logs type, id, delivery id and
+the error message. The route must be reachable without a session: middleware
+and auth gates leave `/api/rflgd/*` alone.
+
+```ts
+// app/api/rflgd/events/route.ts
+import { onEvent, EndSubscription } from '@reflagged/shell/events'
+
+onEvent('rflgd.demo.ping.sent', async (event, { deliveryId }) => {
+  await pings.record(event.data?.pingId, event.rflgdtenant)
+})
+
+export { POST, dynamic, runtime } from '@reflagged/shell/api/rflgd-events'
+```
+
+Handlers may be registered from any module of the process (`onEvent` keeps
+them on `globalThis`, like the shell's other registries); the route file is the
+place that is loaded for sure. Outside Next, `receiveEvent(req, { secret })`
+from `./core` is the same handler over `Request`/`Response`.
+
+#### Publishing and catching up: `createEventPublisher`
+
+```ts
+import { createEventPublisher } from '@reflagged/shell/events'
+
+const events = createEventPublisher({ source: 'demo' }) // OIDC_ISSUER, OIDC_CLIENT_ID, OIDC_CLIENT_SECRET
+await events.publish({ type: 'rflgd.demo.ping.sent', subject: 'rflgd://acme/demo/ping/1', data: { pingId: '1' } })
+const { events: missed, next } = await events.fetchEvents({ since: lastId, types: ['rflgd.demo.ping.sent'], limit: 100 })
+```
+
+`publish` sends one event or an array of at most 100 (`EventError`
+`too_many_events` before any request otherwise) as `POST
+<platform>/api/platform/events` with a client-credentials token of scope
+`events:publish`, and returns the platform's `{ accepted: [ids] }` (202). An
+input without `id` becomes an envelope first (`build`, or `buildEvent` from the
+same entry); `source` is the app's key, `NEXT_PUBLIC_RFLGD_APP_KEY` when not
+given. The platform's 400 (schema) and 403 (scope) arrive as `EventError` with
+`status` and `code` (`invalid_event`, `insufficient_scope`, or the code the
+platform names). `fetchEvents({ since, types, limit })` reads `GET
+<platform>/api/platform/events` with scope `events:subscribe` and returns
+`{ events, next? }`; `since` is an event id or an RFC 3339 time. Tokens are
+cached per scope until shortly before they expire; a 401 from the platform
+drops the token and retries once.
+
 ## Dark mode
 
 A `.dark` class on an ancestor switches the shell components to their dark
@@ -271,8 +363,10 @@ an external `callbackUrl` is neither a server error nor the redirect target;
 (`fetch`) and the OIDC environment the routes read, as the shell's own test
 does (`src/core/shell-contract-conformance.test.ts`).
 
-`describeInteropContract({ handle, origin, issuer })` from the same entry checks
+`describeInteropContract({ handle, origin, issuer, eventsSecret? })` from the same entry checks
 the interop part: `/.well-known/oauth-protected-resource` answers 200 JSON whose
 `resource` is `origin`, whose `authorization_servers` contains `issuer` and
-whose `scopes_supported` is an array of strings. It is a separate suite, so apps
+whose `scopes_supported` is an array of strings; `POST /api/rflgd/events` without
+a signature answers 401 JSON with an `error`, and, when `eventsSecret` is given,
+a signed `{}` answers 400. It is a separate suite, so apps
 on 2.x keep running `describeShellContract` unchanged.
