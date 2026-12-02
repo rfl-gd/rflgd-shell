@@ -206,6 +206,14 @@ describe('exchangeToken (a)', () => {
     expect(seen.tokenRequests).toHaveLength(2)
   })
 
+  it('fetchAsPerson passes the caller\'s init (signal included) to the target untouched', async () => {
+    const controller = new AbortController()
+    await exchange.fetchAsPerson(session, TARGET, `${TARGET}/api/mcp`, { signal: controller.signal })
+    const [input, init] = (fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.at(-1) as [unknown, RequestInit]
+    expect(String(input)).toBe(`${TARGET}/api/mcp`)
+    expect(init.signal).toBe(controller.signal)
+  })
+
   it('fetchAsPerson leaves other errors alone and keeps the token', async () => {
     targetAnswers = [() => new Response(null, { status: 403 })]
     const res = await exchange.fetchAsPerson(session, TARGET, `${TARGET}/api/mcp`)
@@ -286,7 +294,7 @@ describe('verifyPlatformToken (b)', () => {
   it.each([
     ['another audience', () => platformJwt({ aud: CALLER })],
     ['another issuer', () => platformJwt({ iss: 'https://evil.example.test/oidc' })],
-    ['an expired token', () => platformJwt({ exp: now() - 10 })],
+    ['an expired token', () => platformJwt({ exp: now() - 60 })],
     ['a stranger key', () => platformJwt({}, strangerKey, 'k1')],
     ['an unknown kid', () => platformJwt({}, strangerKey, 'k-unknown')],
     ['a token without azp', () => platformJwt({ azp: undefined })],
@@ -325,6 +333,10 @@ describe('verifyPlatformToken (b)', () => {
     const res = (await verify(await platformJwt({ scope: 'read' }), { requiredScope: ['write'] })) as Response
     expect(res.status).toBe(403)
     expect(res.headers.get('www-authenticate')).toContain('error="insufficient_scope"')
+  })
+
+  it('tolerates 30 s of clock skew on exp', async () => {
+    expect(await verify(await platformJwt({ exp: now() - 10 }))).toMatchObject({ sub: 'person-1' })
   })
 
   it('treats a trailing slash on the audience as the same resource', async () => {

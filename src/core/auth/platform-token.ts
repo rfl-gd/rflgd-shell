@@ -24,6 +24,9 @@ const DEFAULT_EXCHANGED_TOKEN_TTL_S = 300
 /** A platform that accepts the connection but never answers must not hold up the module. */
 const DEFAULT_REQUEST_TIMEOUT_MS = 5_000
 
+/** Clock skew between the platform and an app tolerated on `exp` (the token lives five minutes). */
+const VERIFY_CLOCK_TOLERANCE_S = 30
+
 export type TokenExchangeOptions = {
   /** The module's OIDC client; `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` when omitted. */
   issuer?: string
@@ -81,9 +84,11 @@ function tokenCache(): Map<string, CachedToken> {
  */
 export function createTokenExchange(options: TokenExchangeOptions = {}): TokenExchange {
   const config = resolveClientCredentials(options)
-  const baseFetch = options.fetch ?? fetch
+  const doFetch = options.fetch ?? fetch
   const timeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
-  const doFetch: typeof fetch = (input, init) => baseFetch(input, { ...init, signal: AbortSignal.timeout(timeoutMs) })
+  // The deadline is for the platform only: a target's call (an MCP tool) takes as long as the caller allows.
+  const platformFetch: typeof fetch = (input, init) =>
+    doFetch(input, { ...init, signal: AbortSignal.timeout(timeoutMs) })
   const cache = tokenCache()
   const clientId = config?.clientId ?? ''
   const cacheKey = (session: ShellSession, resource: string, scope?: string) =>
@@ -99,7 +104,7 @@ export function createTokenExchange(options: TokenExchangeOptions = {}): TokenEx
       resource,
     })
     if (scope) body.set('scope', scope)
-    const res = await doFetch(`${config.issuer}/token`, {
+    const res = await platformFetch(`${config.issuer}/token`, {
       method: 'POST',
       headers: {
         authorization: `Basic ${btoa(`${encodeURIComponent(config.clientId)}:${encodeURIComponent(config.clientSecret)}`)}`,
@@ -251,6 +256,7 @@ export async function verifyPlatformToken(
     claims = await verifyWithIssuerKeys(token, await issuerKeys(issuer), {
       audience,
       requiredClaims: ['sub', 'exp', 'azp', 'org_slug'],
+      clockTolerance: VERIFY_CLOCK_TOLERANCE_S,
     })
   } catch (error) {
     return unauthorizedResponse(audience, 'invalid_token', error instanceof Error ? error.message : 'unverifiable token')
