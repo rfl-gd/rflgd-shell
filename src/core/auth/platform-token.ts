@@ -269,6 +269,7 @@ export async function verifyPlatformToken(
   try {
     claims = await verifyWithIssuerKeys(token, await issuerKeys(issuer), {
       algorithms: ['RS256'],
+      typ: 'at+jwt',
       audience: audiences,
       requiredClaims: ['sub', 'exp', 'azp', 'org_slug'],
       clockTolerance: VERIFY_CLOCK_TOLERANCE_S,

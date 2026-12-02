@@ -392,6 +392,20 @@ describe('verifyPlatformToken (b)', () => {
     expect(jwksFetches).toBe(before)
   })
 
+  it.each([['typ JWT', 'JWT'], ['no typ', undefined]])('refuses a token with %s with 401 invalid_token (typ at+jwt required)', async (_label, typ) => {
+    const header: Record<string, unknown> = { alg: 'RS256', kid: 'k1' }
+    if (typ) header.typ = typ
+    const token = await new SignJWT({ iss: ISSUER, aud: TARGET, sub: 'person-1', azp: 'crm-client', org_slug: 'flagbit' })
+      .setProtectedHeader(header as { alg: string })
+      .setIssuedAt(now())
+      .setExpirationTime(now() + 300)
+      .sign(signingKey)
+    const res = (await verify(token)) as Response
+    expect(res).toBeInstanceOf(Response)
+    expect(res.status).toBe(401)
+    expect(res.headers.get('www-authenticate')).toContain('error="invalid_token"')
+  })
+
   it('answers 403 insufficient_scope when a required scope is missing', async () => {
     const res = (await verify(await platformJwt({ scope: 'read' }), { requiredScope: ['write'] })) as Response
     expect(res.status).toBe(403)
