@@ -176,7 +176,7 @@ enforced only when the claim is present and the app applies its own scope logic
 otherwise (`scope === null`).
 
 The failure cases come back as a finished `Response`; the route returns it as it
-is. The challenge names the metadata document of the first audience. The app then acts as the person in `sub` with that person's rights: the
+is. The challenge names the metadata document on the origin of the first audience. The app then acts as the person in `sub` with that person's rights: the
 token's scope narrows, it never widens. With `actor` present the app logs both.
 
 ```ts

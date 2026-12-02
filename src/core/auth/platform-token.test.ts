@@ -400,6 +400,13 @@ describe('verifyPlatformToken (b)', () => {
     )
   })
 
+  it('challenges with the origin even when the MCP URL is the first audience', async () => {
+    const res = (await verifyPlatformToken(request(), { audience: [`${TARGET}/api/mcp`, TARGET], issuer: ISSUER })) as Response
+    expect(res.headers.get('www-authenticate')).toBe(
+      `Bearer resource_metadata="${TARGET}/.well-known/oauth-protected-resource"`,
+    )
+  })
+
   it('passes rflgd_app, email and name through when present', async () => {
     const full = await verify(await platformJwt({ rflgd_app: 'botspawn', email: 'p1@example.test', name: 'P One' }))
     expect(full).toMatchObject({ app: 'botspawn', email: 'p1@example.test', name: 'P One' })
@@ -514,10 +521,8 @@ describe('/.well-known/oauth-protected-resource (c)', () => {
     expect(res.status).toBe(405)
   })
 
-  it('places the well-known path before a resource path (RFC 9728 §3.1)', () => {
-    expect(protectedResourceMetadataUrl('https://x.test/tenant-a/')).toBe(
-      'https://x.test/.well-known/oauth-protected-resource/tenant-a',
-    )
+  it('names the metadata document on the origin, whatever path the resource carries', () => {
+    expect(protectedResourceMetadataUrl('https://x.test/api/mcp/')).toBe('https://x.test/.well-known/oauth-protected-resource')
     expect(protectedResourceMetadataUrl('https://x.test')).toBe('https://x.test/.well-known/oauth-protected-resource')
   })
 })

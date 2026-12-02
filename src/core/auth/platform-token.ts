@@ -229,8 +229,8 @@ export type PlatformPrincipal = {
 export type VerifyPlatformTokenOptions = {
   /**
    * The `aud` an exchanged token may carry: this app's base URL, or a list of
-   * it and the URLs callers address directly (its MCP URL). The first one
-   * names the metadata document in the challenge.
+   * it and the URLs callers address directly (its MCP URL). The challenge
+   * names the metadata document on the first one's origin.
    */
   audience: string | string[]
   /** The platform's issuer; `OIDC_ISSUER` when omitted. */
@@ -240,12 +240,12 @@ export type VerifyPlatformTokenOptions = {
 }
 
 /**
- * RFC 9728 §3.1: `/.well-known/oauth-protected-resource` on the resource's
- * origin, with the resource's path appended when it has one.
+ * `/.well-known/oauth-protected-resource` on the resource's origin. RFC 9728
+ * §3.1 would append a resource path; the shell serves one document per app at
+ * the origin, and an MCP URL as audience must still point callers there.
  */
 export function protectedResourceMetadataUrl(resource: string): string {
-  const url = new URL(normalizeResource(resource))
-  return `${url.origin}/.well-known/oauth-protected-resource${url.pathname === '/' ? '' : url.pathname}`
+  return `${new URL(normalizeResource(resource)).origin}/.well-known/oauth-protected-resource`
 }
 
 /** 401 with the `WWW-Authenticate` challenge of RFC 9728 §5.1 (and RFC 6750 §3 for a bad token). */
