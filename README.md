@@ -47,7 +47,7 @@ Configure the app's identity:
   pieces, all in `@reflagged/shell/interop` (and `./core`):
 
   ```ts
-  // app/.well-known/oauth-protected-resource/route.ts — required of apps that offer tools or APIs
+  // app/.well-known/oauth-protected-resource/route.ts — one of the three routes required for interop
   export { GET, dynamic, runtime } from '@reflagged/shell/api/oauth-protected-resource'
   ```
 
@@ -73,7 +73,9 @@ Configure the app's identity:
   `tsconfig.json` (TypeScript skips dot directories in wildcards). `describeInteropContract` in `./testing` checks the new route. The
   major version marks the new required route; apps on 2.x run unchanged and
   take no part in interop. Details in [the contract](docs/contract.md#interop-since-300-alpha1).
-  Pre-releases are published under the npm tag `next` and not rolled out.
+  Pre-releases are published under the npm tag `next` and not rolled out;
+  `3.0.0` is tagged once Cockpit, Memory and the demo app have wired the
+  events and resolve routes (the fan-out bump would fail their suites before).
 
 - **Interop: events between apps.** `3.0.0-alpha.2` adds the event part of
   the contract in `@reflagged/shell/events` (and `./core`): a CloudEvents 1.0
@@ -81,7 +83,7 @@ Configure the app's identity:
   delivery route the platform posts to, and the publisher.
 
   ```ts
-  // app/api/rflgd/events/route.ts — required of apps that subscribe to events
+  // app/api/rflgd/events/route.ts — one of the three routes required for interop
   import { onEvent } from '@reflagged/shell/events'
   onEvent('rflgd.demo.ping.sent', async (event, { deliveryId }) => { /* ids and state in event.data */ })
   export { POST, dynamic, runtime } from '@reflagged/shell/api/rflgd-events'
@@ -106,14 +108,14 @@ Configure the app's identity:
   optional `eventsSecret` and checks the route. Details in
   [the contract](docs/contract.md#events-apirflgdevents-createeventpublisher-since-300-alpha2).
 
-- **Interop: references between apps.** `3.0.0` adds the last part of the
+- **Interop: references between apps.** `3.0.0-rc.1` adds the last part of the
   contract: `rflgd://<tenant-slug>/<app-key>/<kind>/<id>` names an entity of
   one app, `@reflagged/shell/refs` parses and builds it (`parseRef`,
   `buildRef`, `isCanonicalKind`; the contract reserves `customer`, `person`,
   `project`), and every app answers what its references point at.
 
   ```ts
-  // app/api/rflgd/resolve/route.ts — required of every app on 3.0
+  // app/api/rflgd/resolve/route.ts — one of the three routes required for interop
   import { onResolve } from '@reflagged/shell/refs'
   onResolve('customer', async (id, { principal }) => {
     const c = await customers.visibleTo(principal.sub, id)
@@ -134,9 +136,13 @@ Configure the app's identity:
   `resolveRef` finds the app's base URL in the tenant from the person's shell
   info, exchanges a token for it and caches answers for 60 s.
 
-  **What an app wires for interop on 3.0** (all three routes are required;
-  `describeInteropContract({ handle, origin, issuer, eventsSecret,
-  platformToken })` in `./testing` checks them, and the module check runs it):
+  **What an app wires for interop on 3.0.** From 3.0.0 all three routes are
+  required of every app that takes part in interop:
+  `describeInteropContract({ handle, origin, issuer, eventsSecret, appKey,
+  resolvable?, platformToken })` in `./testing` checks them, the module check
+  runs it, and without a green suite the platform grants no `tools`, `events`
+  or `keys` in the manifest. An app that takes no part in interop, on 2.x or
+  on 3.0, is unaffected by that requirement.
 
   | Route file | Export from | Environment |
   |------------|-------------|-------------|
@@ -147,7 +153,7 @@ Configure the app's identity:
   Middleware and auth gates leave `/.well-known/*` and `/api/rflgd/*` alone.
   Nothing else changes for an app: the 2.x entries, routes and components are
   the same, so the bump to 3.0.0 is `package.json` and the lockfile; an app
-  that adds none of the routes runs as before and takes no part in interop.
+  that adds none of the routes runs as before, without interop.
   Details in [the contract](docs/contract.md#refs-apirflgdresolve-parseref-resolveref-since-300).
 
 ## Changes in 2.2
