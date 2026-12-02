@@ -175,6 +175,22 @@ describe('receiveEvent', () => {
     expect(handler).toHaveBeenCalledTimes(1)
   })
 
+  it('runs the handlers once for two deliveries of the same id that overlap', async () => {
+    let release!: () => void
+    const handler = vi.fn(() => new Promise<void>((resolve) => (release = resolve)))
+    onEvent('rflgd.demo.ping.sent', handler)
+    const first = deliver(JSON.stringify(event()), { delivery: 'd-1' })
+    const second = deliver(JSON.stringify(event()), { delivery: 'd-2' })
+    await vi.waitFor(() => expect(handler).toHaveBeenCalledTimes(1))
+    release()
+    const [a, b] = await Promise.all([first, second])
+    expect(await a.json()).toEqual({ status: 'delivered' })
+    expect(await b.json()).toEqual({ status: 'delivered' })
+    expect(handler).toHaveBeenCalledTimes(1)
+    // The next repeat, after both finished, is a plain duplicate.
+    expect(await (await deliver(JSON.stringify(event()))).json()).toEqual({ status: 'duplicate' })
+  })
+
   it('forgets a delivered id after 24 hours and delivers it again', async () => {
     const handler = vi.fn()
     onEvent('rflgd.demo.ping.sent', handler)

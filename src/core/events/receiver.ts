@@ -49,6 +49,7 @@ export type EventReceiverContext = {
 
 const HANDLERS = Symbol.for('rflgd.shell.event-handlers')
 const SEEN = Symbol.for('rflgd.shell.seen-events')
+const IN_FLIGHT = Symbol.for('rflgd.shell.events-in-flight')
 
 function handlers(): Map<string, Set<EventHandler>> {
   const holder = globalThis as { [HANDLERS]?: Map<string, Set<EventHandler>> }
@@ -61,6 +62,12 @@ type SeenRegistry = { ids: Map<string, number>; sweptAt: number }
 function seen(): SeenRegistry {
   const holder = globalThis as { [SEEN]?: SeenRegistry }
   return (holder[SEEN] ??= { ids: new Map(), sweptAt: 0 })
+}
+
+/** Deliveries whose handlers are running right now, by event id: a parallel repeat joins instead of running them again. */
+function inFlight(): Map<string, Promise<[body: unknown, status: number]>> {
+  const holder = globalThis as { [IN_FLIGHT]?: Map<string, Promise<[unknown, number]>> }
+  return (holder[IN_FLIGHT] ??= new Map())
 }
 
 /** Runs `handler` for every delivered event of `type` (`'*'` for all). Returns the unsubscribe. */
@@ -212,14 +219,30 @@ export async function receiveEvent(req: Request, ctx: EventReceiverContext): Pro
   const targets = [...(handlers().get('*') ?? []), ...(handlers().get(event.type) ?? [])]
   if (targets.length === 0) return jsonResponse({ status: 'ignored' }, 200)
 
+  // Single flight per id: a repeat that arrives while the handlers run shares their outcome.
+  let run = inFlight().get(event.id)
+  if (!run) {
+    run = dispatch(event, delivery, targets, now).finally(() => inFlight().delete(event.id))
+    inFlight().set(event.id, run)
+  }
+  const [result, status] = await run
+  return jsonResponse(result, status)
+}
+
+async function dispatch(
+  event: RflgdEvent,
+  delivery: EventDelivery,
+  targets: EventHandler[],
+  now: () => number,
+): Promise<[body: unknown, status: number]> {
   try {
     for (const handler of targets) await handler(event, delivery)
   } catch (error) {
-    if (error instanceof EndSubscription) return jsonResponse({ error: 'subscription_ended' }, 410)
+    if (error instanceof EndSubscription) return [{ error: 'subscription_ended' }, 410]
     const reason = error instanceof Error ? error.message : String(error)
     console.error(`rflgd event handler failed: type=${event.type} id=${event.id} delivery=${delivery.deliveryId ?? '-'}: ${reason}`)
-    return jsonResponse({ error: 'handler_failed' }, 500)
+    return [{ error: 'handler_failed' }, 500]
   }
   rememberDelivered(event.id, now())
-  return jsonResponse({ status: 'delivered' }, 200)
+  return [{ status: 'delivered' }, 200]
 }
