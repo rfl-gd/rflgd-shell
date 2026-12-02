@@ -1,6 +1,6 @@
 {
   "name": "@reflagged/shell",
-  "version": "3.0.0-alpha.2",
+  "version": "3.0.0-rc.1",
   "description": "Shared app shell for Reflagged services — OIDC auth, SSO, app switcher",
   "type": "module",
   "sideEffects": false,
@@ -92,6 +92,11 @@
       "import": "./dist/api/rflgd-events.js",
       "default": "./dist/api/rflgd-events.js"
     },
+    "./api/rflgd-resolve": {
+      "types": "./dist/api/rflgd-resolve.d.ts",
+      "import": "./dist/api/rflgd-resolve.js",
+      "default": "./dist/api/rflgd-resolve.js"
+    },
     "./package.json": "./package.json",
     "./components/ServiceIcon": {
       "types": "./dist/components/ServiceIcon.d.ts",
@@ -129,6 +134,11 @@
       "types": "./dist/events.d.ts",
       "import": "./dist/events.js",
       "default": "./dist/events.js"
+    },
+    "./refs": {
+      "types": "./dist/refs.d.ts",
+      "import": "./dist/refs.js",
+      "default": "./dist/refs.js"
     },
     "./notifications/blocks": {
       "types": "./dist/notifications/blocks.d.ts",

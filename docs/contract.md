@@ -124,11 +124,18 @@ How apps on the platform call each other in the name of the signed-in person
 rflgd-base `docs/INTEGRATION.md`, section "Interop"). The platform is the only
 token issuer: the calling app exchanges the person's platform access token for
 a short-lived JWT bound to the target app, and the target checks it locally.
-Apps on 2.x keep working; they take no part in interop.
+
+**What is required.** From 3.0.0 all three interop routes
+(`/.well-known/oauth-protected-resource`, `/api/rflgd/events`,
+`/api/rflgd/resolve`) are required of every app that takes part in interop:
+the module check runs `describeInteropContract` against the app, and without
+a green suite the platform grants no `tools`, `events` or `keys` block in the
+manifest (design 8). An app that takes no part in interop, on 2.x or on 3.0,
+is unaffected: it adds none of the routes and runs as before.
 
 ### `GET /.well-known/oauth-protected-resource`
 
-Required of every app that offers tools or APIs to other apps (RFC 9728). A
+One of the three required interop routes (see "What is required"); RFC 9728. A
 caller that follows `authorization_servers` (Botspawn's platform MCP) learns
 where to exchange.
 
@@ -246,8 +253,9 @@ section "Interop: Ereignisse"). An event is a CloudEvents 1.0 envelope in JSON:
 
 #### Receiving: `POST /api/rflgd/events`
 
-Required of every app that subscribes to events (`events.subscribe` in the
-manifest, or a dynamic subscription). The platform delivers one event per
+One of the three required interop routes (see "What is required"); without a
+subscription (`events.subscribe` in the manifest, or a dynamic one) the
+platform simply never calls it. The platform delivers one event per
 request, at least once, and signs it with the booking's event secret, which it
 injects as `RFLGD_EVENTS_SECRET`:
 
@@ -324,6 +332,90 @@ expire; a 401 from the platform drops the token and retries once; a request
 that takes longer than `requestTimeoutMs` (5 s) fails with `EventError`
 status 0, code `network`.
 
+### Refs (`/api/rflgd/resolve`, `parseRef`, `resolveRef`, since 3.0.0)
+
+A reference names an entity of one app in one tenant:
+`rflgd://<tenant-slug>/<app-key>/<kind>/<id>`. Tenant and app are slugs as in
+the manifest (`[a-z0-9-]`), `kind` is `[a-z0-9_-]`, `id` is URL-encoded (no
+`/`, `?`, `#`, whitespace or control characters, raw or encoded), exactly four
+segments, no trailing slash. `parseRef`, `buildRef` and `isCanonicalKind` live
+in `@reflagged/shell/refs` (and `./core`); `parseRef` throws `RefError`
+`invalid_ref` for anything else. `parseRef` accepts every encoding of an id
+(`%31` and `1` are the same id), `buildRef` writes the canonical one
+(`encodeURIComponent`), and the resolve route answers with the canonical `ref`.
+The contract reserves the canonical key kinds `customer`, `person` and
+`project` (`CANONICAL_KINDS`): an app that keeps one declares `keys.provides`
+in its manifest (from 3.2) and answers `resolve` for those kinds. Events carry
+a reference in `subject`.
+
+#### Resolving: `GET /api/rflgd/resolve?ref=<ref>`
+
+One of the three required interop routes (see "What is required"). An app
+without entities of its own registers no handler and answers 404. The caller
+sends a platform token exchanged for
+this app's base URL; the route checks it with `verifyPlatformToken` (audience
+the base URL), then the reference, then asks the handler registered for its
+`kind`:
+
+```ts
+// app/api/rflgd/resolve/route.ts
+import { onResolve } from '@reflagged/shell/refs'
+onResolve('customer', async (id, { principal }) => {
+  const customer = await customers.findVisibleTo(principal.sub, id) // the person's rights, not the app's
+  return customer && { title: customer.name, url: `${baseUrl}/customers/${id}`, summary: customer.city, updatedAt: customer.updatedAt }
+})
+export { GET, dynamic, runtime } from '@reflagged/shell/api/rflgd-resolve'
+```
+
+| Case | Status | Body |
+|------|--------|------|
+| Handler found the entity for this person | 200 | `{"ref":"<normalised ref>","kind":"<kind>","title":"…","url":"<absolute>","summary"?:"…","updatedAt"?:"<RFC 3339>"}` |
+| No bearer token | 401 | `{"error":"unauthorized"}`, `WWW-Authenticate` challenge as for `verifyPlatformToken` |
+| Token invalid (signature, `iss`, `aud`, `exp`, claims) | 401 | `{"error":"invalid_token"}` |
+| No or malformed `ref` | 400 | `{"error":"invalid_ref"}` |
+| The token's `org_slug` is not the reference's tenant | 400 | `{"error":"foreign_tenant"}` |
+| The reference names another app than `NEXT_PUBLIC_RFLGD_APP_KEY` | 400 | `{"error":"foreign_app"}` |
+| No handler for the kind, or the handler returned null (unknown, or not visible to the person: the same answer) | 404 | `{"error":"not_found"}` |
+| The handler threw, or answered no title or no absolute http(s) `url` | 500 | `{"error":"handler_failed"}` |
+| Any other method, `HEAD` included | 405 | `{"error":"method_not_allowed"}` |
+| Shell or `NEXT_PUBLIC_RFLGD_APP_KEY` not configured (Next route only) | 503 | `{"error":"oidc-not-configured"}` or `{"error":"app-key-not-configured"}` |
+
+The order is token, reference, tenant, app, handler: a caller without a token
+learns nothing about references. One handler per kind; a later `onResolve`
+replaces the earlier one. The handler gets the decoded `id` and
+`{ ref, principal }` and answers as the person may see the entity (their
+rights, not the app's). A failed handler is logged by kind and error name
+only; its message stays with the app's logger. The route must be reachable without a session:
+middleware and auth gates leave `/api/rflgd/*` alone. Outside Next,
+`resolveRefRequest(req, { audience, issuer?, appKey })` from `./core` is the
+same handler.
+
+#### Following a reference: `resolveRef`
+
+```ts
+import { resolveRef } from '@reflagged/shell/interop'
+const hit = await resolveRef(session, 'rflgd://acme/crm/customer/42') // ResolvedRef | null
+```
+
+`resolveRef(session, ref, options?)` finds the app's base URL in this tenant
+from the person's shell info (`GET <platform>/api/shell/me` with the session's
+access token: the booking with `service` = app key, `status` `ready` and an
+http(s) `url`), exchanges a token for that base URL (`createTokenExchange`,
+`OIDC_*` from the environment or `options`) and calls the app's resolve route
+with `fetchAsPerson` (one retry on 401). Answers, 404 included, and the
+booking list are cached for 60 s per person (`clearResolveCache` forgets
+them). It returns null for the route's own 404 (`{"error":"not_found"}`) and
+throws `RefError` (`status`, `code`) otherwise: `invalid_ref`;
+`unknown_route` (404) for any other 404, such as the HTML page of an app
+without the route (not cached); `foreign_tenant` (400) when the session's `orgSlug`
+is not the reference's tenant, without any request; `unknown_app` (404) when
+the tenant has no ready booking of the app; `unauthorized` (401) when the
+platform refuses the session's access token (refresh the session first, as
+`shellInfo` does); `platform_failed`; `invalid_response` when the 200 carries
+no title or no absolute http(s) `url`; `not_configured`
+(503); the target's own 400 and 403 with its `error` code. The exchange's
+`TokenRequestError` passes through unchanged.
+
 ## Dark mode
 
 A `.dark` class on an ancestor switches the shell components to their dark
@@ -369,13 +461,22 @@ an external `callbackUrl` is neither a server error nor the redirect target;
 (`fetch`) and the OIDC environment the routes read, as the shell's own test
 does (`src/core/shell-contract-conformance.test.ts`).
 
-`describeInteropContract({ handle, origin, issuer, eventsSecret? })` from the same entry checks
-the interop part: `/.well-known/oauth-protected-resource` answers 200 JSON whose
-`resource` is `origin`, whose `authorization_servers` contains `issuer` and
-whose `scopes_supported` is an array of strings; `POST /api/rflgd/events` without
-a signature answers 401 JSON with an `error`, and, when `eventsSecret` is given,
-a signed `{}` answers 400. The Next route answers 503 without
-`RFLGD_EVENTS_SECRET`, so the test environment sets it (to `eventsSecret`, when
-the 400 check is wanted); without `eventsSecret` the suite accepts 503 for
-the unsigned request too. It is a separate suite, so apps on 2.x keep running
-`describeShellContract` unchanged.
+`describeInteropContract({ handle, origin, issuer, eventsSecret, appKey, resolvable?, platformToken })`
+from the same entry checks the interop part, all of it required of an app that
+takes part in interop: `/.well-known/oauth-protected-resource` answers 200 JSON whose `resource`
+is `origin`, whose `authorization_servers` contains `issuer` and whose
+`scopes_supported` is an array of strings; `POST /api/rflgd/events` without a
+signature answers 401 JSON with an `error`, and a `{}` signed with
+`eventsSecret` answers 400; `GET /api/rflgd/resolve` without a token answers
+401 JSON with the RFC 9728 challenge, and with the token from `platformToken()`
+a reference to another tenant than the token's `org_slug` answers 400, one to
+another app than `appKey` 400, one of a kind the app does not resolve 404, and
+`resolvable` (`{ kind, id }`, when given) 200 with a `title` and an http(s)
+`url`. `platformToken` returns a token the app's `verifyPlatformToken` accepts
+(`aud` the app's base URL, signed by the issuer whose discovery document and
+JWKS the test environment stubs, as the shell's own test does in
+`src/core/interop-contract-conformance.test.ts`); a fixture that is no JWT or
+has no `org_slug` fails with that message. The Next routes answer 503
+without `RFLGD_EVENTS_SECRET` (set it to `eventsSecret`) or without
+`NEXT_PUBLIC_RFLGD_APP_KEY`, so the test environment sets both. It is a
+separate suite, so apps on 2.x keep running `describeShellContract` unchanged.
