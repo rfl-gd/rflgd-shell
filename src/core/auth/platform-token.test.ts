@@ -52,7 +52,14 @@ async function platformJwt(claims: JWTPayload = {}, key: KeyLike = signingKey, k
 }
 
 /** In-process issuer and target app: every request the helpers make goes through here. */
-type Seen = { tokenRequests: URLSearchParams[]; tokenAuth: (string | null)[]; targetTokens: string[]; targetHeaders: Headers[] }
+type Seen = {
+  tokenRequests: URLSearchParams[]
+  tokenAuth: (string | null)[]
+  targetTokens: string[]
+  targetHeaders: Headers[]
+}
+/** JWKS fetches across the whole file: the issuer key cache is per process. */
+let jwksFetches = 0
 let seen: Seen
 let targetAnswers: ((token: string) => Response)[]
 let issuedTtl: number | undefined = 300
@@ -69,7 +76,10 @@ beforeAll(async () => {
       if (href === `${ISSUER}/.well-known/openid-configuration`) {
         return Response.json({ issuer: ISSUER, jwks_uri: `${ISSUER}/jwks`, token_endpoint: `${ISSUER}/token` })
       }
-      if (href === `${ISSUER}/jwks`) return Response.json({ keys: servedKeys })
+      if (href === `${ISSUER}/jwks`) {
+        jwksFetches++
+        return Response.json({ keys: servedKeys })
+      }
       if (href === `${ISSUER}/token`) {
         const form = new URLSearchParams(String(init?.body))
         seen.tokenRequests.push(form)
@@ -357,6 +367,29 @@ describe('verifyPlatformToken (b)', () => {
       headers: { authorization: shape.replace('%s', await platformJwt()) },
     })
     expect(await verifyPlatformToken(req, { audience: TARGET, issuer: ISSUER })).toMatchObject({ sub: 'person-1' })
+  })
+
+  it('refuses PS256 and HS256 with 401 invalid_token and without a JWKS refetch (alg pinned to RS256)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(Date.now() + 61_000) // past the refetch rate limit, so a refetch attempt would show
+    const ps256 = await new SignJWT({ iss: ISSUER, aud: TARGET, sub: 'person-1', azp: 'crm-client', org_slug: 'flagbit' })
+      .setProtectedHeader({ alg: 'PS256', kid: 'k1', typ: 'at+jwt' })
+      .setIssuedAt(now())
+      .setExpirationTime(now() + 300)
+      .sign(signingKey)
+    const hs256 = await new SignJWT({ iss: ISSUER, aud: TARGET, sub: 'person-1', azp: 'crm-client', org_slug: 'flagbit' })
+      .setProtectedHeader({ alg: 'HS256', kid: 'k1', typ: 'at+jwt' })
+      .setIssuedAt(now())
+      .setExpirationTime(now() + 300)
+      .sign(new TextEncoder().encode('shared-secret-of-32-bytes-or-more!'))
+    const before = jwksFetches
+    for (const token of [ps256, hs256]) {
+      const res = (await verify(token)) as Response
+      expect(res).toBeInstanceOf(Response)
+      expect(res.status).toBe(401)
+      expect(res.headers.get('www-authenticate')).toContain('error="invalid_token"')
+    }
+    expect(jwksFetches).toBe(before)
   })
 
   it('answers 403 insufficient_scope when a required scope is missing', async () => {

@@ -268,6 +268,7 @@ export async function verifyPlatformToken(
   let claims: JWTPayload
   try {
     claims = await verifyWithIssuerKeys(token, await issuerKeys(issuer), {
+      algorithms: ['RS256'],
       audience: audiences,
       requiredClaims: ['sub', 'exp', 'azp', 'org_slug'],
       clockTolerance: VERIFY_CLOCK_TOLERANCE_S,
