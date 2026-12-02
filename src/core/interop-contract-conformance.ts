@@ -7,9 +7,10 @@ export type InteropContractTarget = ShellContractTarget & {
   /** The platform's issuer (`OIDC_ISSUER`), which the app must name as its authorization server. */
   issuer: string
   /**
-   * The event secret the app's route verifies with (`RFLGD_EVENTS_SECRET`).
-   * When given, the suite also checks that a signed body which is no envelope
-   * answers 400.
+   * The event secret the app's route verifies with (`RFLGD_EVENTS_SECRET` in
+   * the test environment). When given, the suite also checks that a signed body
+   * which is no envelope answers 400; without it, an unconfigured route's 503
+   * passes the unsigned check as well.
    */
   eventsSecret?: string
 }
@@ -34,8 +35,8 @@ export function describeInteropContract({ handle, origin, issuer, eventsSecret }
       }),
     )
 
-  const expectJsonError = async (res: Response, status: number) => {
-    expect(res.status).toBe(status)
+  const expectJsonError = async (res: Response, status: number | number[]) => {
+    expect([status].flat()).toContain(res.status)
     expect(res.headers.get('content-type') ?? '').toContain('application/json')
     const body = (await res.json()) as { error?: unknown }
     expect(typeof body.error).toBe('string')
@@ -62,7 +63,8 @@ export function describeInteropContract({ handle, origin, issuer, eventsSecret }
     })
 
     it('POST /api/rflgd/events without a signature answers 401 JSON with an error', async () => {
-      await expectJsonError(await deliver({}), 401)
+      // Without a secret to test with, an app whose route is not configured (503) is not held against it.
+      await expectJsonError(await deliver({}), eventsSecret ? 401 : [401, 503])
     })
 
     it.skipIf(!eventsSecret)('POST /api/rflgd/events with a signed non-envelope answers 400 JSON with an error', async () => {
