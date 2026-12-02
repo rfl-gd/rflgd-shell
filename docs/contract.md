@@ -264,16 +264,19 @@ X-Rflgd-Delivery: <delivery id>
 | A handler threw `EndSubscription` | 410 | `{"error":"subscription_ended"}` — the platform ends the subscription |
 | A handler threw anything else | 500 | `{"error":"handler_failed"}` — the platform retries |
 | Header missing or malformed, `t` more than 300 s from now, HMAC wrong | 401 | `{"error":"invalid_signature"}` |
-| Body not JSON, not an envelope, or over 64 KiB | 400 | `{"error":"invalid_event"}` |
-| Any other method | 405 | `{"error":"method_not_allowed"}` |
+| Body over 64 KiB, checked before any signature work | 413 | `{"error":"payload_too_large"}` |
+| Body not JSON or not an envelope | 400 | `{"error":"invalid_event"}` |
+| Any other method | 405 | `{"error":"method_not_allowed"}` from `receiveEvent`; the Next route exports only `POST`, so Next itself answers `GET`/`HEAD` with an empty 405 and `OPTIONS` with 204 and `Allow` |
 | `RFLGD_EVENTS_SECRET` not set (Next route only) | 503 | `{"error":"events-not-configured"}` |
 
-The signature is checked before the body is parsed, in constant time, and
-several `v1=` parts are accepted (secret rotation). Handlers run in order,
-`'*'` first, then the type's; the `id` is remembered only after all of them
-succeeded, so a retry after a 500 reaches them again. Deduplication is per
-process, 24 hours, in memory: **an app with several instances deduplicates on
-`id` itself** (a unique index on the event id, for instance). Nothing of the
+The signature is checked before the body is parsed, in constant time (hex in
+either case), and several `v1=` parts are accepted (secret rotation). Handlers
+run in order, `'*'` first, then the type's; the `id` is remembered only after
+all of them succeeded, so a retry after a 500 reaches them again, and a repeat
+that arrives while they still run waits for the same run instead of starting
+another. Deduplication is per process, in memory, for 24 hours and at most
+10 000 ids (the oldest go first): **an app with several instances deduplicates
+on `id` itself** (a unique index on the event id, for instance). Nothing of the
 body or the secret is logged; a failed handler logs type, id, delivery id and
 the error message. The route must be reachable without a session: middleware
 and auth gates leave `/api/rflgd/*` alone.
@@ -312,11 +315,14 @@ input without `id` becomes an envelope first (`build`, or `buildEvent` from the
 same entry); `source` is the app's key, `NEXT_PUBLIC_RFLGD_APP_KEY` when not
 given. The platform's 400 (schema) and 403 (scope) arrive as `EventError` with
 `status` and `code` (`invalid_event`, `insufficient_scope`, or the code the
-platform names). `fetchEvents({ since, types, limit })` reads `GET
-<platform>/api/platform/events` with scope `events:subscribe` and returns
-`{ events, next? }`; `since` is an event id or an RFC 3339 time. Tokens are
-cached per scope until shortly before they expire; a 401 from the platform
-drops the token and retries once.
+platform names). A finished envelope is checked locally
+first and refused as `invalid_event` without a request. `fetchEvents({ since,
+types, limit })` reads `GET <platform>/api/platform/events` with scope
+`events:subscribe` and returns `{ events, next? }`; `since` is an event id or
+an RFC 3339 time. Tokens are cached per scope until shortly before they
+expire; a 401 from the platform drops the token and retries once; a request
+that takes longer than `requestTimeoutMs` (5 s) fails with `EventError`
+status 0, code `network`.
 
 ## Dark mode
 
@@ -368,5 +374,8 @@ the interop part: `/.well-known/oauth-protected-resource` answers 200 JSON whose
 `resource` is `origin`, whose `authorization_servers` contains `issuer` and
 whose `scopes_supported` is an array of strings; `POST /api/rflgd/events` without
 a signature answers 401 JSON with an `error`, and, when `eventsSecret` is given,
-a signed `{}` answers 400. It is a separate suite, so apps
-on 2.x keep running `describeShellContract` unchanged.
+a signed `{}` answers 400. The Next route answers 503 without
+`RFLGD_EVENTS_SECRET`, so the test environment sets it (to `eventsSecret`, when
+the 400 check is wanted); without `eventsSecret` the suite accepts 503 for
+the unsigned request too. It is a separate suite, so apps on 2.x keep running
+`describeShellContract` unchanged.

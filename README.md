@@ -95,11 +95,13 @@ Configure the app's identity:
   const { events: missed } = await events.fetchEvents({ since: lastSeenId, types: ['rflgd.demo.ping.sent'] })
   ```
 
-  The route verifies `X-Rflgd-Signature` (HMAC-SHA-256 with
-  `RFLGD_EVENTS_SECRET`, five-minute window) before parsing, drops repeats of
-  an `id` for 24 hours per process (apps with several instances deduplicate
-  themselves), answers 500 so the platform retries when a handler throws, and
-  410 when it throws `EndSubscription`. `verifyPlatformToken` now accepts `aud`
+  The route refuses bodies over 64 KiB (413) before verifying
+  `X-Rflgd-Signature` (HMAC-SHA-256 with `RFLGD_EVENTS_SECRET`, five-minute
+  window) and parsing, drops repeats of an `id` for 24 hours per process (at
+  most 10 000 ids; apps with several instances deduplicate themselves),
+  answers 500 so the platform retries when a handler throws, and 410 when it
+  throws `EndSubscription`. Platform requests of the publisher time out after
+  `requestTimeoutMs` (5 s). `verifyPlatformToken` now accepts `aud`
   with and without a trailing slash. `describeInteropContract` takes an
   optional `eventsSecret` and checks the route. Details in
   [the contract](docs/contract.md#events-apirflgdevents-createeventpublisher-since-300-alpha2).
