@@ -159,7 +159,8 @@ export async function verifyEventSignature(
   if (Math.abs(Math.floor(nowMs / 1000) - timestamp) > SIGNATURE_WINDOW_S) return false
   const expected = await hmacHex(secret, `${timestamp}.${body}`)
   let valid = false
-  for (const signature of signatures) valid = constantTimeEqual(expected, signature) || valid
+  // Hex digits in either case name the same MAC.
+  for (const signature of signatures) valid = constantTimeEqual(expected, signature.toLowerCase()) || valid
   return valid
 }
 

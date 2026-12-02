@@ -57,6 +57,7 @@ describe('verifyEventSignature', () => {
     expect(await verifyEventSignature(await signEventBody(SECRET, body, NOW_S - 299), body, SECRET, NOW_MS)).toBe(true)
     expect(await verifyEventSignature(await signEventBody(SECRET, body, NOW_S + 299), body, SECRET, NOW_MS)).toBe(true)
     expect(await verifyEventSignature(await signEventBody(SECRET, body, NOW_S - 301), body, SECRET, NOW_MS)).toBe(false)
+    expect(await verifyEventSignature(await signEventBody(SECRET, body, NOW_S + 301), body, SECRET, NOW_MS)).toBe(false)
   })
 
   it('refuses a missing, malformed or forged header and another secret', async () => {
@@ -68,6 +69,12 @@ describe('verifyEventSignature', () => {
     expect(await verifyEventSignature(good.replace(/v1=./, 'v1=0'), body, SECRET, NOW_MS)).toBe(false)
     expect(await verifyEventSignature(good, body, 'other', NOW_MS)).toBe(false)
     expect(await verifyEventSignature(good, `${body} `, SECRET, NOW_MS)).toBe(false)
+  })
+
+  it('accepts the hex digest in upper case', async () => {
+    const body = JSON.stringify(event())
+    const good = await signEventBody(SECRET, body, NOW_S)
+    expect(await verifyEventSignature(good.toUpperCase().replace('T=', 't=').replace('V1=', 'v1='), body, SECRET, NOW_MS)).toBe(true)
   })
 
   it('accepts any of several v1 parts (secret rotation)', async () => {
