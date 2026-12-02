@@ -254,6 +254,20 @@ describe('exchangeToken (a)', () => {
     expect(init.signal).toBe(controller.signal)
   })
 
+  it('fetchAsPerson does not retry a request whose body is a stream (already consumed)', async () => {
+    targetAnswers = [() => new Response(null, { status: 401 })]
+    const body = new ReadableStream({ start: (c) => (c.enqueue(new TextEncoder().encode('{}')), c.close()) })
+    const res = await exchange.fetchAsPerson(session, TARGET, `${TARGET}/api/mcp`, {
+      method: 'POST',
+      body,
+      // @ts-expect-error duplex is required for stream bodies by undici but not yet in lib.dom
+      duplex: 'half',
+    })
+    expect(res.status).toBe(401)
+    expect(seen.targetTokens).toHaveLength(1)
+    expect(seen.tokenRequests).toHaveLength(1)
+  })
+
   it('fetchAsPerson leaves other errors alone and keeps the token', async () => {
     targetAnswers = [() => new Response(null, { status: 403 })]
     const res = await exchange.fetchAsPerson(session, TARGET, `${TARGET}/api/mcp`)

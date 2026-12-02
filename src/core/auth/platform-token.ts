@@ -58,7 +58,10 @@ export type TokenExchange = {
   /**
    * `fetch` with a platform JWT for the app at `resourceUrl` in the
    * Authorization header. A 401 from the target drops the cached token and
-   * tries once more with a freshly exchanged one.
+   * tries once more with a freshly exchanged one — unless the body is a
+   * `ReadableStream`, which the first attempt consumed: that 401 is returned
+   * as it is. Use a string, `URLSearchParams`, `FormData` or `Blob` body when
+   * the retry matters.
    */
   fetchAsPerson(session: ShellSession, resourceUrl: string, input: string | URL, init?: RequestInit): Promise<Response>
   /** Forgets every cached token (tests, sign-out). */
@@ -161,7 +164,7 @@ export function createTokenExchange(options: TokenExchangeOptions = {}): TokenEx
         return doFetch(input, { ...init, headers })
       }
       const res = await call(await exchangeToken(session, resourceUrl))
-      if (res.status !== 401) return res
+      if (res.status !== 401 || init?.body instanceof ReadableStream) return res
       // The target refused a token we thought valid (revoked, clock skew, key
       // rotation on its side): exchange once more and retry once.
       cache.delete(cacheKey(session, normalizeResource(resourceUrl)))
