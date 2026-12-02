@@ -296,7 +296,8 @@ export async function verifyPlatformToken(
     claims = await verifyWithIssuerKeys(token, await issuerKeys(issuer), {
       algorithms: ['RS256'],
       typ: 'at+jwt',
-      audience: audiences,
+      // The contract leaves a trailing slash on `aud` to the issuer; both spellings name the same resource.
+      audience: audiences.flatMap((a) => [a, `${a}/`]),
       requiredClaims: ['sub', 'exp', 'azp', 'org_slug'],
       clockTolerance: VERIFY_CLOCK_TOLERANCE_S,
     })

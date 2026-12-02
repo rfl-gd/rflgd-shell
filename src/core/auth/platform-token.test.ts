@@ -514,6 +514,13 @@ describe('verifyPlatformToken (b)', () => {
     expect(result).toMatchObject({ sub: 'person-1' })
   })
 
+  it('accepts a token whose aud carries a trailing slash', async () => {
+    expect(await verifyPlatformToken(request(await platformJwt({ aud: `${TARGET}/` })), { audience: TARGET, issuer: ISSUER })).toMatchObject({ sub: 'person-1' })
+    expect(
+      await verifyPlatformToken(request(await platformJwt({ aud: `${TARGET}/api/mcp/` })), { audience: [TARGET, `${TARGET}/api/mcp`], issuer: ISSUER }),
+    ).toMatchObject({ sub: 'person-1' })
+  })
+
   it('reads the issuer from OIDC_ISSUER when not given', async () => {
     vi.stubEnv('OIDC_ISSUER', ISSUER)
     const result = await verifyPlatformToken(request(await platformJwt()), { audience: TARGET })

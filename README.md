@@ -75,6 +75,37 @@ Configure the app's identity:
   take no part in interop. Details in [the contract](docs/contract.md#interop-since-300-alpha1).
   Pre-releases are published under the npm tag `next` and not rolled out.
 
+- **Interop: events between apps.** `3.0.0-alpha.2` adds the event part of
+  the contract in `@reflagged/shell/events` (and `./core`): a CloudEvents 1.0
+  envelope (`rflgd.<app-key>.<entity>.<verb>`, small `data`, no payloads), the
+  delivery route the platform posts to, and the publisher.
+
+  ```ts
+  // app/api/rflgd/events/route.ts — required of apps that subscribe to events
+  import { onEvent } from '@reflagged/shell/events'
+  onEvent('rflgd.demo.ping.sent', async (event, { deliveryId }) => { /* ids and state in event.data */ })
+  export { POST, dynamic, runtime } from '@reflagged/shell/api/rflgd-events'
+  ```
+
+  ```ts
+  // Publishing, and catching up after downtime
+  import { createEventPublisher } from '@reflagged/shell/events'
+  const events = createEventPublisher({ source: 'demo' }) // OIDC_* from the environment, scopes events:publish / events:subscribe
+  await events.publish({ type: 'rflgd.demo.ping.sent', subject: 'rflgd://acme/demo/ping/1', data: { pingId: '1' } })
+  const { events: missed } = await events.fetchEvents({ since: lastSeenId, types: ['rflgd.demo.ping.sent'] })
+  ```
+
+  The route refuses bodies over 64 KiB (413) before verifying
+  `X-Rflgd-Signature` (HMAC-SHA-256 with `RFLGD_EVENTS_SECRET`, five-minute
+  window) and parsing, drops repeats of an `id` for 24 hours per process (at
+  most 10 000 ids; apps with several instances deduplicate themselves),
+  answers 500 so the platform retries when a handler throws, and 410 when it
+  throws `EndSubscription`. Platform requests of the publisher time out after
+  `requestTimeoutMs` (5 s). `verifyPlatformToken` now accepts `aud`
+  with and without a trailing slash. `describeInteropContract` takes an
+  optional `eventsSecret` and checks the route. Details in
+  [the contract](docs/contract.md#events-apirflgdevents-createeventpublisher-since-300-alpha2).
+
 ## Changes in 2.2
 
 - **Back-channel logout.** The platform ends a module's sessions when
@@ -140,6 +171,7 @@ Configure the app's identity:
 | `@reflagged/shell/next` | Next middleware and route handlers wrapping the core |
 | `@reflagged/shell/payload` | Payload auth strategy (`createOidcStrategy`, `nextauthStrategy`) |
 | `@reflagged/shell/interop` | `exchangeToken`, `fetchAsPerson`, `verifyPlatformToken`, `protectedResourceMetadata` (also on `./core`) |
+| `@reflagged/shell/events` | `createEventPublisher`, `buildEvent`, `onEvent`, `receiveEvent`, `EndSubscription` (also on `./core`) |
 | `@reflagged/shell/testing` | Test-only: `sessionStoreConformance`, `describeShellContract`, `describeInteropContract` (imports `vitest`) |
 
 The pre-2.0 paths keep working unchanged:
