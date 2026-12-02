@@ -1,7 +1,7 @@
-import { createLocalJWKSet, errors, jwtVerify, type JSONWebKeySet, type JWTPayload } from 'jose'
-import * as oauth from 'oauth4webapi'
+import type { JWTPayload } from 'jose'
 
 import type { OidcEnv } from './auth/oidc-config'
+import { issuerKeys, type IssuerKeys, verifyWithIssuerKeys } from './auth/issuer-keys'
 import { recordLogout } from './auth/revocations'
 import { jsonResponse } from './http'
 
@@ -13,98 +13,16 @@ export const BACKCHANNEL_LOGOUT_EVENT = 'http://schemas.openid.net/event/backcha
 /** How far a logout token's `iat` may be from now, in seconds. */
 export const LOGOUT_TOKEN_MAX_SKEW = 300
 
-/** A key set is fetched again for an unknown `kid` at most this often (key rotation). */
-const JWKS_REFETCH_MS = 60_000
-
-/** Discovery and key set requests give up after this long, so a hung issuer cannot pile up logouts. */
-const ISSUER_TIMEOUT_MS = 5_000
-
 /** A logout token is a few hundred bytes; anything far larger is not one. */
 const MAX_BODY_BYTES = 64 * 1024
 
-type Verifier = {
-  issuer: string
-  jwksUri: string
-  keys: ReturnType<typeof createLocalJWKSet>
-  fetchedAt: number
-  refetching: Promise<void> | null
-}
-
-const VERIFIERS = Symbol.for('rflgd.shell.logout-verifiers')
-
-/** Fetched with `fetch`, like the discovery, rather than jose's own HTTP client. */
-async function fetchKeys(jwksUri: string): Promise<ReturnType<typeof createLocalJWKSet>> {
-  const res = await fetch(jwksUri, {
-    headers: { accept: 'application/json' },
-    signal: AbortSignal.timeout(ISSUER_TIMEOUT_MS),
-  })
-  if (!res.ok) throw new Error(`jwks answered ${res.status}`)
-  return createLocalJWKSet((await res.json()) as JSONWebKeySet)
-}
-
-/** The issuer's metadata and key set, discovered once per process and issuer. */
-async function verifierFor(issuer: string): Promise<Verifier> {
-  const holder = globalThis as { [VERIFIERS]?: Map<string, Promise<Verifier>> }
-  const cache = (holder[VERIFIERS] ??= new Map())
-  let pending = cache.get(issuer)
-  if (!pending) {
-    const issuerUrl = new URL(issuer)
-    pending = oauth
-      .discoveryRequest(issuerUrl, { algorithm: 'oidc', signal: AbortSignal.timeout(ISSUER_TIMEOUT_MS) })
-      .then((res) => oauth.processDiscoveryResponse(issuerUrl, res))
-      .then(async (as) => {
-        if (!as.jwks_uri) throw new Error('issuer publishes no jwks_uri')
-        return {
-          issuer: as.issuer,
-          jwksUri: as.jwks_uri,
-          keys: await fetchKeys(as.jwks_uri),
-          fetchedAt: Date.now(),
-          refetching: null,
-        }
-      })
-    // A failed discovery is retried by the next logout instead of being cached.
-    pending.catch(() => cache.delete(issuer))
-    cache.set(issuer, pending)
-  }
-  return pending
-}
-
-/**
- * Fetches the key set again after a rotation: at most once a minute, one
- * request for every logout that waits on it, and a failure counts as an
- * attempt so unknown `kid`s cannot drive requests to the issuer.
- */
-async function refetchKeys(verifier: Verifier): Promise<void> {
-  if (!verifier.refetching) {
-    if (Date.now() - verifier.fetchedAt < JWKS_REFETCH_MS) return
-    verifier.fetchedAt = Date.now()
-    verifier.refetching = fetchKeys(verifier.jwksUri)
-      .then((keys) => {
-        verifier.keys = keys
-      })
-      .finally(() => {
-        verifier.refetching = null
-      })
-  }
-  await verifier.refetching
-}
-
-async function verifyLogoutToken(token: string, verifier: Verifier, audience: string): Promise<JWTPayload> {
-  const options = {
-    issuer: verifier.issuer,
+async function verifyLogoutToken(token: string, verifier: IssuerKeys, audience: string): Promise<JWTPayload> {
+  return verifyWithIssuerKeys(token, verifier, {
     audience,
     typ: 'logout+jwt',
     requiredClaims: ['iat', 'exp', 'jti'],
     clockTolerance: LOGOUT_TOKEN_MAX_SKEW,
-  }
-  try {
-    return (await jwtVerify(token, verifier.keys, options)).payload
-  } catch (error) {
-    if (!(error instanceof errors.JWKSNoMatchingKey)) throw error
-    // The platform may have rotated its keys.
-    await refetchKeys(verifier)
-    return (await jwtVerify(token, verifier.keys, options)).payload
-  }
+  })
 }
 
 function invalid(reason: string): Response {
@@ -142,9 +60,9 @@ export async function backchannelLogout(req: Request, ctx: BackchannelLogoutCont
   const token = form.get('logout_token')
   if (!token) return invalid('no logout_token')
 
-  let verifier: Verifier
+  let verifier: IssuerKeys
   try {
-    verifier = await verifierFor(ctx.env.issuer)
+    verifier = await issuerKeys(ctx.env.issuer)
   } catch (error) {
     console.warn('backchannel-logout: issuer discovery failed', error instanceof Error ? error.message : error)
     return jsonResponse({ error: 'temporarily_unavailable' }, 503)
