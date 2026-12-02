@@ -128,16 +128,15 @@ describe('GET /api/rflgd/resolve', () => {
     expect(await res.json()).toEqual({ error: 'not_found' })
   })
 
-  it('answers 500 handler_failed when the handler throws, and logs the kind only', async () => {
+  it('answers 500 handler_failed when the handler throws, and logs kind and error name without the message', async () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {})
     onResolve('customer', () => {
-      throw new Error('db down')
+      throw new RangeError('SELECT * FROM customers WHERE id = secret-id')
     })
     const res = await request('rflgd://acme/crm/customer/secret-id')
     expect(res.status).toBe(500)
     expect(await res.json()).toEqual({ error: 'handler_failed' })
-    expect(log.mock.calls[0][0]).toContain('kind=customer')
-    expect(log.mock.calls[0][0]).not.toContain('secret-id')
+    expect(log.mock.calls[0][0]).toBe('rflgd resolve handler failed: kind=customer error=RangeError')
   })
 
   it.each(['javascript:alert(1)', '/customers/1', 'data:text/html,x', 42])('answers 500 handler_failed for a handler url that is no absolute http(s) URL (%s)', async (url) => {

@@ -86,7 +86,8 @@ export async function resolveRefRequest(req: Request, ctx: ResolveRouteContext):
   try {
     hit = await handler(ref.id, { ref, principal: auth })
   } catch (error) {
-    console.error(`rflgd resolve handler failed: kind=${ref.kind}: ${error instanceof Error ? error.message : String(error)}`)
+    // The name only: a handler's message often carries the query or the id; the app's own logger has the rest.
+    console.error(`rflgd resolve handler failed: kind=${ref.kind} error=${error instanceof Error ? error.name : typeof error}`)
     return jsonResponse({ error: 'handler_failed' }, 500)
   }
   if (!hit) return notFound()
