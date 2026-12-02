@@ -72,6 +72,21 @@ describe('createEventPublisher', () => {
     expect(invalid).toMatchObject({ status: 400, code: 'invalid_event' })
   })
 
+  it('refuses a finished envelope that is no valid event before touching the network', async () => {
+    const { fn, calls } = fakeFetch([])
+    const publisher = createEventPublisher({ ...options, fetch: fn })
+    const broken = { ...publisher.build(input), specversion: '0.3' } as unknown as RflgdEvent
+    await expect(publisher.publish([broken])).rejects.toMatchObject({ code: 'invalid_event', status: 400 })
+    expect(calls).toHaveLength(0)
+  })
+
+  it('fails with 401 failed when the platform refuses the refreshed token too', async () => {
+    const { fn, calls } = fakeFetch([token('old'), [401, {}], token('new'), [401, {}]])
+    const publisher = createEventPublisher({ ...options, fetch: fn })
+    await expect(publisher.publish(input)).rejects.toMatchObject({ status: 401, code: 'failed' })
+    expect(calls).toHaveLength(4)
+  })
+
   it('refuses more than 100 events before touching the network', async () => {
     const { fn, calls } = fakeFetch([])
     const publisher = createEventPublisher({ ...options, fetch: fn })
@@ -94,6 +109,19 @@ describe('createEventPublisher', () => {
     expect(calls[1]?.init?.method).toBe('GET')
     await expect(publisher.fetchEvents()).resolves.toEqual({ events: [] })
     expect(calls[2]?.url).toBe('https://app.rfl.gd/api/platform/events')
+  })
+
+  it('turns a fetchEvents failure and a malformed page into EventError', async () => {
+    const { fn } = fakeFetch([
+      token('t'),
+      [403, { error: { code: 'insufficient_scope', message: 'Scope events:subscribe fehlt' } }],
+      [200, { events: [{ id: 'x' }] }],
+      [200, { nope: true }],
+    ])
+    const publisher = createEventPublisher({ ...options, fetch: fn })
+    await expect(publisher.fetchEvents()).rejects.toMatchObject({ status: 403, code: 'insufficient_scope' })
+    await expect(publisher.fetchEvents()).rejects.toMatchObject({ status: 200, code: 'invalid_event' })
+    await expect(publisher.fetchEvents()).rejects.toMatchObject({ status: 200, code: 'failed' })
   })
 
   it('reads the source from NEXT_PUBLIC_RFLGD_APP_KEY when not given', async () => {

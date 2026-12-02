@@ -10,7 +10,7 @@
  */
 
 import { createClientCredentials, resolveClientCredentials, TokenRequestError } from '../auth/client-credentials'
-import { buildEvent, type EventInput, type RflgdEvent } from './envelope'
+import { buildEvent, parseEvent, type EventInput, type RflgdEvent } from './envelope'
 
 export class EventError extends Error {
   constructor(
@@ -101,9 +101,17 @@ export function createEventPublisher(options: EventPublisherOptions = {}) {
   return {
     build,
 
-    /** Publishes one event or a batch of at most 100; inputs without `id` become envelopes first. */
+    /**
+     * Publishes one event or a batch of at most 100; inputs without `id` become
+     * envelopes first, finished envelopes are checked before any request.
+     */
     async publish(events: EventInput | RflgdEvent | Array<EventInput | RflgdEvent>): Promise<{ accepted: string[] }> {
-      const list = (Array.isArray(events) ? events : [events]).map((event) => (isEvent(event) ? event : build(event)))
+      const list = (Array.isArray(events) ? events : [events]).map((event) => {
+        if (!isEvent(event)) return build(event)
+        const parsed = parseEvent(event)
+        if (!parsed) throw new EventError(`event ${event.id} is no valid envelope`, 400, 'invalid_event')
+        return parsed
+      })
       if (list.length > MAX_EVENTS_PER_PUBLISH) {
         throw new EventError(`at most ${MAX_EVENTS_PER_PUBLISH} events per publish, got ${list.length}`, 400, 'too_many_events')
       }
@@ -125,9 +133,13 @@ export function createEventPublisher(options: EventPublisherOptions = {}) {
       if (query.limit !== undefined) params.set('limit', String(query.limit))
       const url = params.size ? `${endpoint}?${params}` : endpoint
       const res = await call(SUBSCRIBE_SCOPE, url, { method: 'GET', headers: { accept: 'application/json' } })
-      const body = (await res.json().catch(() => ({}))) as PlatformError & Partial<FetchEventsResult>
+      const body = (await res.json().catch(() => ({}))) as PlatformError & { events?: unknown[]; next?: string }
       if (!res.ok || !Array.isArray(body.events)) throw errorFrom(res, body)
-      return body.next ? { events: body.events, next: body.next } : { events: body.events }
+      const events = body.events.map(parseEvent)
+      if (events.some((event) => event === null)) {
+        throw new EventError('platform returned an event that is no valid envelope', res.status, 'invalid_event')
+      }
+      return body.next ? { events: events as RflgdEvent[], next: body.next } : { events: events as RflgdEvent[] }
     },
   }
 }
