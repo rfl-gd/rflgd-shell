@@ -22,15 +22,19 @@ export function describeInteropContract({ handle, origin, issuer }: InteropContr
       const res = await handle(new Request(`${base}/.well-known/oauth-protected-resource`, { redirect: 'manual' }))
       expect(res.status).toBe(200)
       expect(res.headers.get('content-type') ?? '').toContain('application/json')
+      // Cacheable: callers look the document up before every exchange.
+      expect(res.headers.get('cache-control') ?? '').toMatch(/max-age=\d+/)
       const body = (await res.json()) as {
         resource?: unknown
         authorization_servers?: unknown
         scopes_supported?: unknown
+        bearer_methods_supported?: unknown
       }
       expect(body.resource).toBe(base)
       expect(body.authorization_servers).toContain(expectedIssuer)
       expect(Array.isArray(body.scopes_supported)).toBe(true)
       for (const scope of body.scopes_supported as unknown[]) expect(typeof scope).toBe('string')
+      expect(body.bearer_methods_supported).toContain('header')
     })
   })
 }
