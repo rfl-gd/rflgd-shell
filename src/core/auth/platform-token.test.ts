@@ -1,0 +1,320 @@
+import { exportJWK, generateKeyPair, SignJWT, type JWTPayload, type KeyLike } from 'jose'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import type { ShellSession } from '../session-store'
+import type { ClientCredentialsConfig } from './client-credentials'
+import {
+  ACCESS_TOKEN_TYPE,
+  createTokenExchange,
+  protectedResourceMetadata,
+  protectedResourceMetadataUrl,
+  TOKEN_EXCHANGE_GRANT,
+  type TokenExchange,
+  verifyPlatformToken,
+} from './platform-token'
+
+const ISSUER = 'https://id.example.test/oidc'
+const TARGET = 'https://memory.example.test'
+const CALLER = 'https://crm.example.test'
+
+const config: ClientCredentialsConfig = {
+  issuer: ISSUER,
+  clientId: 'crm-client',
+  clientSecret: 'crm-secret',
+  baseUrl: 'https://id.example.test',
+}
+
+const session: ShellSession = {
+  sub: 'person-1',
+  email: 'p1@example.test',
+  accessToken: 'opaque-platform-access-token',
+  refreshToken: 'r',
+  accessTokenExpiresAt: Math.floor(Date.now() / 1000) + 3600,
+}
+
+let signingKey: KeyLike
+let strangerKey: KeyLike
+const servedKeys: object[] = []
+const now = () => Math.floor(Date.now() / 1000)
+
+/** The platform's exchanged token: what Base will mint (design 5.1). */
+async function platformJwt(claims: JWTPayload = {}, key: KeyLike = signingKey, kid = 'k1'): Promise<string> {
+  return new SignJWT({
+    iss: ISSUER,
+    aud: TARGET,
+    sub: 'person-1',
+    azp: 'crm-client',
+    org_slug: 'flagbit',
+    org_role: 'member',
+    scope: 'read',
+    jti: crypto.randomUUID(),
+    ...claims,
+  })
+    .setProtectedHeader({ alg: 'RS256', kid, typ: 'at+jwt' })
+    .setIssuedAt(now())
+    .setExpirationTime(typeof claims.exp === 'number' ? claims.exp : now() + 300)
+    .sign(key)
+}
+
+/** In-process issuer and target app: every request the helpers make goes through here. */
+type Seen = { tokenRequests: URLSearchParams[]; tokenAuth: (string | null)[]; targetTokens: string[] }
+let seen: Seen
+let targetAnswers: ((token: string) => Response)[]
+let issuedTtl: number | undefined = 300
+
+beforeAll(async () => {
+  const pair = await generateKeyPair('RS256')
+  signingKey = pair.privateKey
+  strangerKey = (await generateKeyPair('RS256')).privateKey
+  servedKeys.push({ ...(await exportJWK(pair.publicKey)), kid: 'k1', alg: 'RS256', use: 'sig' })
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const href = String(input instanceof Request ? input.url : input)
+      if (href === `${ISSUER}/.well-known/openid-configuration`) {
+        return Response.json({ issuer: ISSUER, jwks_uri: `${ISSUER}/jwks`, token_endpoint: `${ISSUER}/token` })
+      }
+      if (href === `${ISSUER}/jwks`) return Response.json({ keys: servedKeys })
+      if (href === `${ISSUER}/token`) {
+        const form = new URLSearchParams(String(init?.body))
+        seen.tokenRequests.push(form)
+        seen.tokenAuth.push(new Headers(init?.headers).get('authorization'))
+        if (form.get('subject_token') !== session.accessToken) {
+          return Response.json({ error: 'invalid_grant' }, { status: 400 })
+        }
+        if (form.get('resource') === 'https://forbidden.example.test') {
+          return Response.json({ error: 'invalid_target' }, { status: 400 })
+        }
+        return Response.json({
+          access_token: await platformJwt({ aud: form.get('resource') ?? undefined, scope: form.get('scope') ?? 'read' }),
+          issued_token_type: 'urn:ietf:params:oauth:token-type:jwt',
+          token_type: 'Bearer',
+          ...(issuedTtl === undefined ? {} : { expires_in: issuedTtl }),
+        })
+      }
+      if (href.startsWith(`${TARGET}/`)) {
+        const token = (new Headers(init?.headers).get('authorization') ?? '').replace(/^Bearer /, '')
+        seen.targetTokens.push(token)
+        const answer = targetAnswers.shift()
+        return answer ? answer(token) : Response.json({ ok: true })
+      }
+      return new Response('not found', { status: 404 })
+    }),
+  )
+})
+
+afterAll(() => vi.unstubAllGlobals())
+
+let exchange: TokenExchange
+beforeEach(() => {
+  seen = { tokenRequests: [], tokenAuth: [], targetTokens: [] }
+  targetAnswers = []
+  issuedTtl = 300
+  exchange = createTokenExchange(config)
+})
+afterEach(() => {
+  exchange.reset()
+  vi.useRealTimers()
+})
+
+describe('exchangeToken (a)', () => {
+  it('exchanges the session access token at the platform with the module client and RFC 8693 parameters', async () => {
+    const token = await exchange.exchangeToken(session, `${TARGET}/`)
+    expect(token.split('.')).toHaveLength(3)
+    const form = seen.tokenRequests[0]
+    expect(form.get('grant_type')).toBe(TOKEN_EXCHANGE_GRANT)
+    expect(form.get('subject_token')).toBe(session.accessToken)
+    expect(form.get('subject_token_type')).toBe(ACCESS_TOKEN_TYPE)
+    expect(form.get('resource')).toBe(TARGET)
+    expect(form.has('scope')).toBe(false)
+    expect(seen.tokenAuth[0]).toBe(`Basic ${btoa('crm-client:crm-secret')}`)
+  })
+
+  it('caches per person and resource until shortly before expiry', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const first = await exchange.exchangeToken(session, TARGET)
+    expect(await exchange.exchangeToken(session, TARGET)).toBe(first)
+    expect(await exchange.exchangeToken(session, `${TARGET}/`)).toBe(first)
+    expect(seen.tokenRequests).toHaveLength(1)
+
+    // Another person, another resource: their own tokens.
+    await exchange.exchangeToken({ ...session, sub: 'person-2' }, TARGET)
+    await exchange.exchangeToken(session, CALLER)
+    expect(seen.tokenRequests).toHaveLength(3)
+
+    // 4:31 later the five-minute token is within 30 s of its end: exchanged again.
+    vi.setSystemTime(Date.now() + 271_000)
+    const renewed = await exchange.exchangeToken(session, TARGET)
+    expect(renewed).not.toBe(first)
+    expect(seen.tokenRequests).toHaveLength(4)
+  })
+
+  it('assumes five minutes when the platform omits expires_in', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    issuedTtl = undefined
+    const first = await exchange.exchangeToken(session, TARGET)
+    vi.setSystemTime(Date.now() + 200_000)
+    expect(await exchange.exchangeToken(session, TARGET)).toBe(first)
+    vi.setSystemTime(Date.now() + 71_000)
+    expect(await exchange.exchangeToken(session, TARGET)).not.toBe(first)
+  })
+
+  it('passes a requested scope through and caches it apart from the unscoped token', async () => {
+    const scoped = await exchange.exchangeToken(session, TARGET, { scope: 'write' })
+    const plain = await exchange.exchangeToken(session, TARGET)
+    expect(scoped).not.toBe(plain)
+    expect(seen.tokenRequests[0].get('scope')).toBe('write')
+  })
+
+  it('surfaces the platform refusal as TokenRequestError with its error code', async () => {
+    await expect(exchange.exchangeToken({ ...session, accessToken: 'stale' }, TARGET)).rejects.toMatchObject({
+      name: 'TokenRequestError',
+      status: 400,
+      code: 'invalid_grant',
+    })
+    await expect(exchange.exchangeToken(session, 'https://forbidden.example.test')).rejects.toMatchObject({
+      code: 'invalid_target',
+    })
+    await expect(exchange.exchangeToken({ ...session, accessToken: null }, TARGET)).rejects.toMatchObject({
+      code: 'no_subject_token',
+    })
+    expect(seen.tokenRequests).toHaveLength(2)
+  })
+
+  it('refuses a resource with a query or fragment', async () => {
+    await expect(exchange.exchangeToken(session, `${TARGET}/?x=1`)).rejects.toThrow(TypeError)
+    expect(seen.tokenRequests).toHaveLength(0)
+  })
+
+  it('fetchAsPerson sends the token as Bearer and re-exchanges once on 401', async () => {
+    targetAnswers = [() => new Response(null, { status: 401 })]
+    const res = await exchange.fetchAsPerson(session, TARGET, `${TARGET}/api/mcp`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+    })
+    expect(res.status).toBe(200)
+    expect(seen.tokenRequests).toHaveLength(2)
+    expect(seen.targetTokens).toHaveLength(2)
+    expect(seen.targetTokens[0]).not.toBe(seen.targetTokens[1])
+    // The retried token is the cached one now.
+    expect(await exchange.exchangeToken(session, TARGET)).toBe(seen.targetTokens[1])
+  })
+
+  it('fetchAsPerson gives up after one retry and returns the second 401', async () => {
+    targetAnswers = [() => new Response(null, { status: 401 }), () => new Response(null, { status: 401 })]
+    const res = await exchange.fetchAsPerson(session, TARGET, `${TARGET}/api/mcp`)
+    expect(res.status).toBe(401)
+    expect(seen.tokenRequests).toHaveLength(2)
+  })
+
+  it('fetchAsPerson leaves other errors alone and keeps the token', async () => {
+    targetAnswers = [() => new Response(null, { status: 403 })]
+    const res = await exchange.fetchAsPerson(session, TARGET, `${TARGET}/api/mcp`)
+    expect(res.status).toBe(403)
+    expect(seen.tokenRequests).toHaveLength(1)
+  })
+})
+
+describe('verifyPlatformToken (b)', () => {
+  const request = (token?: string) =>
+    new Request(`${TARGET}/api/mcp`, { headers: token ? { authorization: `Bearer ${token}` } : {} })
+  const verify = (token?: string, options: Partial<Parameters<typeof verifyPlatformToken>[1]> = {}) =>
+    verifyPlatformToken(request(token), { audience: TARGET, issuer: ISSUER, ...options })
+
+  it('accepts a platform token for this audience and returns the person', async () => {
+    const result = await verify(await platformJwt())
+    expect(result).not.toBeInstanceOf(Response)
+    expect(result).toMatchObject({
+      sub: 'person-1',
+      orgSlug: 'flagbit',
+      orgRole: 'member',
+      scope: ['read'],
+      azp: 'crm-client',
+    })
+    expect((result as { claims: JWTPayload }).claims.iss).toBe(ISSUER)
+  })
+
+  it('accepts the token an exchange produced (round trip through the issuer)', async () => {
+    const token = await exchange.exchangeToken(session, TARGET, { scope: 'read write' })
+    const result = await verify(token, { requiredScope: ['write'] })
+    expect(result).toMatchObject({ sub: 'person-1', scope: ['read', 'write'] })
+  })
+
+  it('answers 401 with an RFC 9728 challenge when there is no token', async () => {
+    const res = (await verify()) as Response
+    expect(res).toBeInstanceOf(Response)
+    expect(res.status).toBe(401)
+    expect(res.headers.get('www-authenticate')).toBe(
+      `Bearer resource_metadata="${TARGET}/.well-known/oauth-protected-resource"`,
+    )
+  })
+
+  it.each([
+    ['another audience', () => platformJwt({ aud: CALLER })],
+    ['another issuer', () => platformJwt({ iss: 'https://evil.example.test/oidc' })],
+    ['an expired token', () => platformJwt({ exp: now() - 10 })],
+    ['a stranger key', () => platformJwt({}, strangerKey, 'k1')],
+    ['an unknown kid', () => platformJwt({}, strangerKey, 'k-unknown')],
+    ['a token without azp', () => platformJwt({ azp: undefined })],
+    ['a token without org_slug', () => platformJwt({ org_slug: undefined })],
+    ['a token without sub', () => platformJwt({ sub: undefined })],
+  ])('refuses %s with 401 invalid_token', async (_label, make) => {
+    const res = (await verify(await make())) as Response
+    expect(res).toBeInstanceOf(Response)
+    expect(res.status).toBe(401)
+    expect(res.headers.get('www-authenticate')).toMatch(
+      /^Bearer resource_metadata="[^"]+", error="invalid_token"(, error_description="[^"]*")?$/,
+    )
+    expect(await res.json()).toEqual({ error: 'invalid_token' })
+  })
+
+  it('answers 403 insufficient_scope when a required scope is missing', async () => {
+    const res = (await verify(await platformJwt({ scope: 'read' }), { requiredScope: ['write'] })) as Response
+    expect(res.status).toBe(403)
+    expect(res.headers.get('www-authenticate')).toContain('error="insufficient_scope"')
+  })
+
+  it('treats a trailing slash on the audience as the same resource', async () => {
+    const result = await verifyPlatformToken(request(await platformJwt()), { audience: `${TARGET}/`, issuer: ISSUER })
+    expect(result).toMatchObject({ sub: 'person-1' })
+  })
+
+  it('reads the issuer from OIDC_ISSUER when not given', async () => {
+    vi.stubEnv('OIDC_ISSUER', ISSUER)
+    const result = await verifyPlatformToken(request(await platformJwt()), { audience: TARGET })
+    expect(result).toMatchObject({ sub: 'person-1' })
+    vi.unstubAllEnvs()
+  })
+})
+
+describe('/.well-known/oauth-protected-resource (c)', () => {
+  const ctx = { resource: `${TARGET}/`, issuer: `${ISSUER}/`, scopesSupported: ['read', 'write'] }
+
+  it('serves the RFC 9728 document naming the platform as authorization server', async () => {
+    const res = protectedResourceMetadata(new Request(`${TARGET}/.well-known/oauth-protected-resource`), ctx)
+    expect(res.status).toBe(200)
+    expect(res.headers.get('content-type')).toContain('application/json')
+    expect(await res.json()).toEqual({
+      resource: TARGET,
+      authorization_servers: [ISSUER],
+      scopes_supported: ['read', 'write'],
+      bearer_methods_supported: ['header'],
+    })
+  })
+
+  it('answers 405 for other methods', () => {
+    const res = protectedResourceMetadata(
+      new Request(`${TARGET}/.well-known/oauth-protected-resource`, { method: 'POST' }),
+      ctx,
+    )
+    expect(res.status).toBe(405)
+  })
+
+  it('places the well-known path before a resource path (RFC 9728 §3.1)', () => {
+    expect(protectedResourceMetadataUrl('https://x.test/tenant-a/')).toBe(
+      'https://x.test/.well-known/oauth-protected-resource/tenant-a',
+    )
+    expect(protectedResourceMetadataUrl('https://x.test')).toBe('https://x.test/.well-known/oauth-protected-resource')
+  })
+})

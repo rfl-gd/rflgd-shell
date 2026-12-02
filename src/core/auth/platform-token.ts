@@ -1,0 +1,275 @@
+/**
+ * Platform tokens for app-to-app calls (Interop contract, V0 identity):
+ * `exchangeToken` turns the person's platform access token from the shell
+ * session into a short-lived JWT for one target app (RFC 8693 token exchange
+ * at the platform), `verifyPlatformToken` accepts such a JWT on the target's
+ * side, and `protectedResourceMetadata` is the target's RFC 9728 document that
+ * names the platform as its authorization server.
+ *
+ * Not exported yet: a spike behind docs/superpowers/specs/2026-12-03-interop-v0-shell-spike.md.
+ */
+import type { JWTPayload } from 'jose'
+
+import { issuerKeys, verifyWithIssuerKeys } from './issuer-keys'
+import { type ClientCredentialsConfig, TokenRequestError } from './client-credentials'
+import type { ShellSession } from '../session-store'
+
+export const TOKEN_EXCHANGE_GRANT = 'urn:ietf:params:oauth:grant-type:token-exchange'
+export const ACCESS_TOKEN_TYPE = 'urn:ietf:params:oauth:token-type:access_token'
+
+/** A cached exchanged token is reused only while it has at least this long left. */
+const EXCHANGE_SKEW_MS = 30_000
+
+/** Should the platform omit `expires_in`, assume the contract's five minutes. */
+const DEFAULT_EXCHANGED_TOKEN_TTL_S = 300
+
+/**
+ * `resource` as sent to the platform and expected back in `aud`: an absolute
+ * URL without query, fragment or trailing slash (RFC 8707 §2).
+ */
+export function normalizeResource(resourceUrl: string): string {
+  const url = new URL(resourceUrl)
+  if (url.search || url.hash) throw new TypeError('resource must not carry a query or fragment')
+  return url.href.replace(/\/$/, '')
+}
+
+export type TokenExchange = {
+  /**
+   * A platform JWT for `resourceUrl` in the name of the session's person,
+   * cached per person and resource until shortly before it expires. Throws
+   * `TokenRequestError` when the platform refuses (e.g. `invalid_grant` for
+   * a stale subject token — refresh the session first, as `shellInfo` does —
+   * or `invalid_target` when the person has no access to the target app).
+   */
+  exchangeToken(session: ShellSession, resourceUrl: string, options?: { scope?: string }): Promise<string>
+  /**
+   * `fetch` with a platform JWT for the app at `resourceUrl` in the
+   * Authorization header. A 401 from the target drops the cached token and
+   * tries once more with a freshly exchanged one.
+   */
+  fetchAsPerson(session: ShellSession, resourceUrl: string, input: string | URL, init?: RequestInit): Promise<Response>
+  /** Forgets every cached token (tests, sign-out). */
+  reset(): void
+}
+
+/** Shared by all exchanges of a process: a module instance serves one tenant and one client. */
+const TOKEN_CACHE = Symbol.for('rflgd.shell.exchanged-tokens')
+
+type CachedToken = { token: string; expiresAt: number }
+
+function tokenCache(): Map<string, CachedToken> {
+  const holder = globalThis as { [TOKEN_CACHE]?: Map<string, CachedToken> }
+  return (holder[TOKEN_CACHE] ??= new Map())
+}
+
+/**
+ * Token exchange with the module's own OIDC client (`resolveClientCredentials`).
+ * Keyed by the session's `sub` and the resource: the exchanged token carries no
+ * more than the person's standing in this tenant, which is the same for every
+ * session of the person on this instance.
+ */
+export function createTokenExchange(config: ClientCredentialsConfig, doFetch: typeof fetch = fetch): TokenExchange {
+  const cache = tokenCache()
+  const cacheKey = (session: ShellSession, resource: string, scope?: string) =>
+    `${config.clientId}\n${session.sub}\n${resource}\n${scope ?? ''}`
+
+  async function exchange(session: ShellSession, resource: string, scope?: string): Promise<CachedToken> {
+    if (!session.accessToken) throw new TokenRequestError('session carries no access token', 401, 'no_subject_token')
+    const body = new URLSearchParams({
+      grant_type: TOKEN_EXCHANGE_GRANT,
+      subject_token: session.accessToken,
+      subject_token_type: ACCESS_TOKEN_TYPE,
+      resource,
+    })
+    if (scope) body.set('scope', scope)
+    const res = await doFetch(`${config.issuer}/token`, {
+      method: 'POST',
+      headers: {
+        authorization: `Basic ${btoa(`${encodeURIComponent(config.clientId)}:${encodeURIComponent(config.clientSecret)}`)}`,
+        'content-type': 'application/x-www-form-urlencoded',
+      },
+      body,
+    })
+    const payload = (await res.json().catch(() => ({}))) as {
+      access_token?: string
+      expires_in?: number
+      error?: string
+    }
+    if (!res.ok || !payload.access_token) {
+      throw new TokenRequestError(
+        `token exchange failed: ${payload.error ?? res.status}`,
+        res.status,
+        payload.error ?? 'token_exchange',
+      )
+    }
+    return {
+      token: payload.access_token,
+      expiresAt: Date.now() + (payload.expires_in ?? DEFAULT_EXCHANGED_TOKEN_TTL_S) * 1000,
+    }
+  }
+
+  async function exchangeToken(session: ShellSession, resourceUrl: string, options?: { scope?: string }) {
+    const resource = normalizeResource(resourceUrl)
+    const key = cacheKey(session, resource, options?.scope)
+    const cached = cache.get(key)
+    if (cached && cached.expiresAt - EXCHANGE_SKEW_MS > Date.now()) return cached.token
+    const fresh = await exchange(session, resource, options?.scope)
+    cache.set(key, fresh)
+    return fresh.token
+  }
+
+  return {
+    exchangeToken,
+
+    async fetchAsPerson(session, resourceUrl, input, init) {
+      const call = async (token: string) => {
+        const headers = new Headers(init?.headers)
+        headers.set('authorization', `Bearer ${token}`)
+        return doFetch(input, { ...init, headers })
+      }
+      const res = await call(await exchangeToken(session, resourceUrl))
+      if (res.status !== 401) return res
+      // The target refused a token we thought valid (revoked, clock skew, key
+      // rotation on its side): exchange once more and retry once.
+      cache.delete(cacheKey(session, normalizeResource(resourceUrl)))
+      return call(await exchangeToken(session, resourceUrl))
+    },
+
+    reset() {
+      for (const key of cache.keys()) if (key.startsWith(`${config.clientId}\n`)) cache.delete(key)
+    },
+  }
+}
+
+/** The person an exchanged platform token speaks for, as the target app sees it. */
+export type PlatformPrincipal = {
+  sub: string
+  orgSlug: string
+  orgRole: string | null
+  /** The coarse scopes the calling app was granted for this target (`scope` claim, split). */
+  scope: string[]
+  /** OIDC client id of the calling app (`azp`). */
+  azp: string
+  /** Every claim of the token, for apps that need more than the typed fields. */
+  claims: JWTPayload
+}
+
+export type VerifyPlatformTokenOptions = {
+  /** This app's base URL as the platform knows it: the `aud` an exchanged token must carry. */
+  audience: string
+  /** The platform's issuer; `OIDC_ISSUER` when omitted. */
+  issuer?: string
+  /** Scopes the route needs; every one must be in the token's `scope`. */
+  requiredScope?: string[]
+}
+
+/**
+ * RFC 9728 §3.1: `/.well-known/oauth-protected-resource` on the resource's
+ * origin, with the resource's path appended when it has one.
+ */
+export function protectedResourceMetadataUrl(resource: string): string {
+  const url = new URL(normalizeResource(resource))
+  return `${url.origin}/.well-known/oauth-protected-resource${url.pathname === '/' ? '' : url.pathname}`
+}
+
+/** 401 with the `WWW-Authenticate` challenge of RFC 9728 §5.1 (and RFC 6750 §3 for a bad token). */
+export function unauthorizedResponse(audience: string, error?: 'invalid_token' | 'insufficient_scope', description?: string): Response {
+  const params = [`resource_metadata="${protectedResourceMetadataUrl(audience)}"`]
+  if (error) params.push(`error="${error}"`)
+  if (description) params.push(`error_description="${description.replace(/["\\]/g, '')}"`)
+  return new Response(JSON.stringify({ error: error ?? 'unauthorized' }), {
+    status: error === 'insufficient_scope' ? 403 : 401,
+    headers: {
+      'content-type': 'application/json',
+      'www-authenticate': `Bearer ${params.join(', ')}`,
+    },
+  })
+}
+
+function bearerToken(req: Request): string | null {
+  const match = /^Bearer\s+(\S+)$/i.exec(req.headers.get('authorization') ?? '')
+  return match ? match[1] : null
+}
+
+function requiredString(claims: JWTPayload, name: string): string {
+  const value = claims[name]
+  if (typeof value !== 'string' || value.length === 0) throw new Error(`${name} missing`)
+  return value
+}
+
+/**
+ * Accepts an exchanged platform token on a request: signature against the
+ * platform's JWKS, `iss`, `aud` = this app, `exp`; `sub`, `azp` and `org_slug`
+ * present. Returns the person as `PlatformPrincipal`, or the 401 (403 for a
+ * missing scope) `Response` the route should send as it is.
+ */
+export async function verifyPlatformToken(
+  req: Request,
+  options: VerifyPlatformTokenOptions,
+): Promise<PlatformPrincipal | Response> {
+  const audience = normalizeResource(options.audience)
+  const token = bearerToken(req)
+  if (!token) return unauthorizedResponse(audience)
+
+  const issuer = (options.issuer ?? process.env.OIDC_ISSUER ?? '').replace(/\/$/, '')
+  if (!issuer) return unauthorizedResponse(audience, 'invalid_token', 'issuer not configured')
+
+  let claims: JWTPayload
+  try {
+    claims = await verifyWithIssuerKeys(token, await issuerKeys(issuer), {
+      audience,
+      requiredClaims: ['sub', 'exp', 'azp', 'org_slug'],
+    })
+  } catch (error) {
+    return unauthorizedResponse(audience, 'invalid_token', error instanceof Error ? error.message : 'unverifiable token')
+  }
+
+  const scope = typeof claims.scope === 'string' ? claims.scope.split(' ').filter(Boolean) : []
+  const missing = (options.requiredScope ?? []).filter((s) => !scope.includes(s))
+  if (missing.length) return unauthorizedResponse(audience, 'insufficient_scope', `scope ${missing.join(' ')} required`)
+
+  try {
+    return {
+      sub: requiredString(claims, 'sub'),
+      orgSlug: requiredString(claims, 'org_slug'),
+      orgRole: typeof claims.org_role === 'string' ? claims.org_role : null,
+      scope,
+      azp: requiredString(claims, 'azp'),
+      claims,
+    }
+  } catch (error) {
+    return unauthorizedResponse(audience, 'invalid_token', error instanceof Error ? error.message : 'claims incomplete')
+  }
+}
+
+export type ProtectedResourceContext = {
+  /** This app's base URL (the `resource` of RFC 9728, equal to the `aud` of its tokens). */
+  resource: string
+  /** The platform's issuer. */
+  issuer: string
+  /** Coarse scopes this app's tools understand (`tools.mcp.scopes` in the manifest). */
+  scopesSupported: string[]
+}
+
+/**
+ * `GET /.well-known/oauth-protected-resource` (RFC 9728): names the platform as
+ * the only authorization server, so a caller with an `authorization_servers`
+ * lookup (Botspawn's platform MCP) exchanges at the platform.
+ */
+export function protectedResourceMetadata(req: Request, ctx: ProtectedResourceContext): Response {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    return new Response(JSON.stringify({ error: 'method_not_allowed' }), {
+      status: 405,
+      headers: { 'content-type': 'application/json', allow: 'GET, HEAD' },
+    })
+  }
+  return new Response(
+    JSON.stringify({
+      resource: normalizeResource(ctx.resource),
+      authorization_servers: [ctx.issuer.replace(/\/$/, '')],
+      scopes_supported: ctx.scopesSupported,
+      bearer_methods_supported: ['header'],
+    }),
+    { status: 200, headers: { 'content-type': 'application/json', 'cache-control': 'public, max-age=3600' } },
+  )
+}
