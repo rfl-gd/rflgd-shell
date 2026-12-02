@@ -74,3 +74,22 @@ fertige `Response`: 401 mit `WWW-Authenticate: Bearer resource_metadata="https:/
   `tenant` ein eigener Claim wird, bitte mit Slug-Wert und als Pflicht-Claim im Vertrag nachtragen.
 - `org_role` ist optional in der Prüfung; wenn die Base Impersonation abbildet, bitte den Claim-Namen (`act`
   nach RFC 8693 §4.1 oder wie im ID-Token) vor 0.4 festlegen, Memory will die handelnde Person protokollieren.
+
+## Stand nach Umsetzung (2026-12-02, PR #29)
+
+Der Spike-Text oben beschreibt den Stand vor der Umsetzung; verbindlich sind jetzt `docs/contract.md`
+(Abschnitt „Interop“) und der Code. Abweichungen gegenüber dem Spike:
+
+- Die Helfer sind exportiert: `@reflagged/shell/interop` (auch `./core`), Next-Route unter
+  `@reflagged/shell/api/oauth-protected-resource`, `describeInteropContract` in `./testing`.
+- `createTokenExchange(options)` liest den Modul-Client aus Optionen oder `OIDC_*`-Env wie `createModuleSettings`;
+  Cache-Schlüssel ist Issuer + Client-ID + `sub` + `resource` + Scope; gleichzeitige Tauschanfragen teilen sich
+  eine Plattform-Anfrage; Netzwerkfehler und die 5-s-Deadline kommen als `TokenRequestError` mit `status` 0 und
+  Code `network`; die Deadline gilt nur für die Plattform, nicht für den Zielaufruf.
+- `fetchAsPerson` wiederholt nach 401 nicht, wenn der Body ein `ReadableStream` ist.
+- `verifyPlatformToken` pinnt `alg` RS256 und `typ` `at+jwt`, toleriert 30 s Uhrversatz auf `exp`, nimmt
+  `audience` als String oder Liste (Resource darf einen Pfad tragen), reicht `rflgd_app`/`email`/`name` als
+  `app`/`email`/`name` und `act.sub` als `actor` durch; `scope` ist `string[] | null` (null ohne Claim, dann wird
+  `requiredScope` nicht erzwungen). Die Challenge-URL kommt immer aus der Origin der ersten Audience.
+- Die Abweichungswünsche an die Base sind in der Vertragspräzisierung (Ergänzung 1 und 2) entschieden: kein
+  `tenant`-Claim, `org_slug` ist der Tenant; Impersonation als `act`; `scope` in V0 unverändert durchgereicht.
