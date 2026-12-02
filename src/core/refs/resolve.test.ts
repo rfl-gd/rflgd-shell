@@ -140,14 +140,22 @@ describe('GET /api/rflgd/resolve', () => {
     expect(log.mock.calls[0][0]).not.toContain('secret-id')
   })
 
+  it.each(['javascript:alert(1)', '/customers/1', 'data:text/html,x', 42])('answers 500 handler_failed for a handler url that is no absolute http(s) URL (%s)', async (url) => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    onResolve('customer', () => ({ title: 'x', url: url as string }))
+    const res = await request('rflgd://acme/crm/customer/1')
+    expect(res.status).toBe(500)
+    expect(await res.json()).toEqual({ error: 'handler_failed' })
+  })
+
   it('answers 405 for other methods before any token work', async () => {
     const res = await request('rflgd://acme/crm/customer/1', { method: 'POST', token: null })
     expect(res.status).toBe(405)
   })
 
   it('a later handler for the same kind replaces the earlier one; the unsubscribe removes its own only', async () => {
-    const off = onResolve('customer', () => ({ title: 'first', url: 'x' }))
-    onResolve('customer', () => ({ title: 'second', url: 'x' }))
+    const off = onResolve('customer', () => ({ title: 'first', url: `${APP}/c/1` }))
+    onResolve('customer', () => ({ title: 'second', url: `${APP}/c/1` }))
     expect((await (await request('rflgd://acme/crm/customer/1')).json()).title).toBe('second')
     off()
     expect((await (await request('rflgd://acme/crm/customer/1')).json()).title).toBe('second')

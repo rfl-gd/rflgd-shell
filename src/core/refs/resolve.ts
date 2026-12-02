@@ -8,6 +8,7 @@
  */
 
 import { jsonResponse } from '../http'
+import { httpUrl } from '../palette/palette'
 import { type PlatformPrincipal, verifyPlatformToken, type VerifyPlatformTokenOptions } from '../auth/platform-token'
 import { buildRef, parseRef, type Ref, RefError } from './ref'
 
@@ -62,7 +63,8 @@ const notFound = () => jsonResponse({ error: 'not_found' }, 404)
  * 200 `ResolvedRef`; 401/403 from `verifyPlatformToken`; 400 `invalid_ref`,
  * `foreign_tenant` (the token's `org_slug` is not the reference's tenant),
  * `foreign_app`; 404 `not_found` without a handler or a hit; 500
- * `handler_failed`; 405 for other methods.
+ * `handler_failed` when the handler throws or answers no http(s) `url`; 405 for
+ * other methods.
  */
 export async function resolveRefRequest(req: Request, ctx: ResolveRouteContext): Promise<Response> {
   if (req.method !== 'GET' && req.method !== 'HEAD') return jsonResponse({ error: 'method_not_allowed' }, 405)
@@ -88,6 +90,11 @@ export async function resolveRefRequest(req: Request, ctx: ResolveRouteContext):
     return jsonResponse({ error: 'handler_failed' }, 500)
   }
   if (!hit) return notFound()
+  // The caller renders `url` as a link: only an absolute http(s) URL leaves this app.
+  if (typeof hit.title !== 'string' || !httpUrl(hit.url)) {
+    console.error(`rflgd resolve handler failed: kind=${ref.kind}: answered no title or no http(s) url`)
+    return jsonResponse({ error: 'handler_failed' }, 500)
+  }
   const body: ResolvedRef = { ref: buildRef(ref), kind: ref.kind, title: hit.title, url: hit.url }
   if (hit.summary !== undefined) body.summary = hit.summary
   if (hit.updatedAt !== undefined) body.updatedAt = hit.updatedAt

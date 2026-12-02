@@ -104,10 +104,12 @@ export async function resolveRef(session: ShellSession, ref: string, options: Re
   if (!res.ok) {
     throw new RefError(`resolve failed (${res.status})`, res.status, typeof body.error === 'string' ? body.error : 'resolve_failed')
   }
-  if (typeof body.title !== 'string' || typeof body.url !== 'string') {
-    throw new RefError('target answered no resolved reference', res.status, 'invalid_response')
+  // Rendered as a link by the caller: a neighbour app's answer may not smuggle in a `javascript:` or relative URL.
+  const url = httpUrl(body.url)
+  if (typeof body.title !== 'string' || !url) {
+    throw new RefError('target answered no resolved reference with an http(s) url', res.status, 'invalid_response')
   }
-  const resolved: ResolvedRef = { ref: canonical, kind: parsed.kind, title: body.title, url: body.url }
+  const resolved: ResolvedRef = { ref: canonical, kind: parsed.kind, title: body.title, url }
   if (typeof body.summary === 'string') resolved.summary = body.summary
   if (typeof body.updatedAt === 'string') resolved.updatedAt = body.updatedAt
   caches().refs.set(key, { value: resolved, expiresAt: Date.now() + RESOLVE_CACHE_MS })

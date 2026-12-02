@@ -171,8 +171,13 @@ describe('resolveRef', () => {
     await expect(resolveRef(session, 'rflgd://acme/crm/customer/1', config)).rejects.toMatchObject({ status: 502, code: 'platform_failed' })
   })
 
-  it('throws invalid_response when the target answers 200 without a title or url', async () => {
-    resolveAnswer = () => Response.json({ ok: true })
+  it.each([
+    ['no title or url', { ok: true }],
+    ['a javascript: url', { title: 'x', url: 'javascript:alert(1)' }],
+    ['a relative url', { title: 'x', url: '/customers/1' }],
+    ['a data: url', { title: 'x', url: 'data:text/html,x' }],
+  ])('throws invalid_response when the target answers 200 with %s', async (_label, body) => {
+    resolveAnswer = () => Response.json(body)
     await expect(resolveRef(session, 'rflgd://acme/crm/customer/1', config)).rejects.toMatchObject({ code: 'invalid_response' })
   })
 
