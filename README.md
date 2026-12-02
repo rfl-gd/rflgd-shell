@@ -54,8 +54,9 @@ Configure the app's identity:
   ```ts
   // An MCP or API route another app calls
   import { verifyPlatformToken } from '@reflagged/shell/interop'
-  const base = process.env.NEXT_PUBLIC_SERVER_URL!
-  const auth = await verifyPlatformToken(req, { audience: [base, `${base}/api/mcp`] })
+  import { protectedResourceContext } from '@reflagged/shell/next'
+  const { resource } = protectedResourceContext()! // the base URL the metadata route publishes
+  const auth = await verifyPlatformToken(req, { audience: [resource, `${resource}/api/mcp`] })
   if (auth instanceof Response) return auth // 401 with the RFC 9728 challenge, or 403 insufficient_scope
   // auth.sub, auth.orgSlug, auth.orgRole, auth.scope, auth.azp, auth.app, auth.actor?.sub
   ```
@@ -68,7 +69,8 @@ Configure the app's identity:
   ```
 
   `scopes_supported` of the metadata comes from `RFLGD_INTEROP_SCOPES` (default
-  `read`). `describeInteropContract` in `./testing` checks the new route. The
+  `read`). Apps on Next before 15.5 add `"app/.well-known/**/*"` to `include` in
+  `tsconfig.json` (TypeScript skips dot directories in wildcards). `describeInteropContract` in `./testing` checks the new route. The
   major version marks the new required route; apps on 2.x run unchanged and
   take no part in interop. Details in [the contract](docs/contract.md#interop-since-300-alpha1).
   Pre-releases are published under the npm tag `next` and not rolled out.

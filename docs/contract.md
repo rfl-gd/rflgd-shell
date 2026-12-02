@@ -138,7 +138,9 @@ where to exchange.
 | Any other method | 405 | `{"error":"method_not_allowed"}` |
 | Shell not configured (Next route only) | 503 | `{"error":"oidc-not-configured"}` |
 
-`resource` is the app's base URL without a trailing slash; `scopes_supported`
+`resource` is the app's base URL without a trailing slash, taken from
+`RFLGD_SERVER_URL`, else `NEXT_PUBLIC_SERVER_URL` (`loadOidcEnv().baseUrl`), the
+same value `verifyPlatformToken` must get as `audience`; `scopes_supported`
 comes from `RFLGD_INTEROP_SCOPES` (space-separated, `read` by default) and
 names the coarse scopes the app's tools understand (`tools.mcp.scopes` in the
 manifest, from V1). The route must be reachable without a session: middleware
@@ -148,6 +150,11 @@ and auth gates leave `/.well-known/*` alone.
 // app/.well-known/oauth-protected-resource/route.ts
 export { GET, dynamic, runtime } from '@reflagged/shell/api/oauth-protected-resource'
 ```
+
+Next 15.5 serves the dot folder as a route without a rewrite. TypeScript
+leaves dot directories out of wildcard `include` patterns (microsoft/TypeScript#49555), so
+an app on Next before 15.5 adds `"app/.well-known/**/*"` to `include` in its
+`tsconfig.json`; otherwise a handler written in that file is not typechecked.
 
 ### Accepting platform tokens (`verifyPlatformToken`)
 
@@ -181,13 +188,19 @@ token's scope narrows, it never widens. With `actor` present the app logs both.
 
 ```ts
 import { verifyPlatformToken } from '@reflagged/shell/interop'
+import { protectedResourceContext } from '@reflagged/shell/next'
 
 export async function POST(req: Request) {
-  const auth = await verifyPlatformToken(req, { audience: process.env.NEXT_PUBLIC_SERVER_URL!, requiredScope: ['read'] })
+  // The same base URL the metadata route publishes as `resource`.
+  const { resource } = protectedResourceContext()!
+  const auth = await verifyPlatformToken(req, { audience: [resource, `${resource}/api/mcp`], requiredScope: ['read'] })
   if (auth instanceof Response) return auth
   // auth.sub, auth.orgSlug, auth.scope, auth.actor?.sub
 }
 ```
+
+Hosts outside Next take `audience` from `loadOidcEnv().baseUrl` (`./core`),
+which is what `protectedResourceContext()` reads.
 
 ### Calling another app (`exchangeToken`, `fetchAsPerson`)
 
