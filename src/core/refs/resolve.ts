@@ -67,7 +67,7 @@ const notFound = () => jsonResponse({ error: 'not_found' }, 404)
  * other methods.
  */
 export async function resolveRefRequest(req: Request, ctx: ResolveRouteContext): Promise<Response> {
-  if (req.method !== 'GET' && req.method !== 'HEAD') return jsonResponse({ error: 'method_not_allowed' }, 405)
+  if (req.method !== 'GET') return jsonResponse({ error: 'method_not_allowed' }, 405)
   const auth = await verifyPlatformToken(req, ctx)
   if (auth instanceof Response) return auth
 

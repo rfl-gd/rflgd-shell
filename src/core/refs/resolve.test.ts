@@ -147,9 +147,10 @@ describe('GET /api/rflgd/resolve', () => {
     expect(await res.json()).toEqual({ error: 'handler_failed' })
   })
 
-  it('answers 405 for other methods before any token work', async () => {
-    const res = await request('rflgd://acme/crm/customer/1', { method: 'POST', token: null })
+  it.each(['POST', 'HEAD'])('answers 405 for %s before any token work', async (method) => {
+    const res = await request('rflgd://acme/crm/customer/1', { method, token: null })
     expect(res.status).toBe(405)
+    expect(await res.json()).toEqual({ error: 'method_not_allowed' })
   })
 
   it('a later handler for the same kind replaces the earlier one; the unsubscribe removes its own only', async () => {
