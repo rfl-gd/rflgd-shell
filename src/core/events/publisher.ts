@@ -31,6 +31,8 @@ export type EventPublisherOptions = {
   /** The app's key, the `source` of every event; `NEXT_PUBLIC_RFLGD_APP_KEY` when omitted. */
   source?: string
   fetch?: typeof fetch
+  /** Deadline per platform request (default 5 s); a request past it fails with `EventError` status 0, code `network`. */
+  requestTimeoutMs?: number
 }
 
 export type FetchEventsQuery = {
@@ -44,6 +46,9 @@ export type FetchEventsResult = { events: RflgdEvent[]; next?: string }
 
 /** The platform accepts at most this many events in one request. */
 export const MAX_EVENTS_PER_PUBLISH = 100
+
+/** A platform that accepts the connection but never answers must not hold up the app. */
+const DEFAULT_REQUEST_TIMEOUT_MS = 5_000
 
 const PUBLISH_SCOPE = 'events:publish'
 const SUBSCRIBE_SCOPE = 'events:subscribe'
@@ -66,7 +71,15 @@ export function createEventPublisher(options: EventPublisherOptions = {}) {
   }
   const source = options.source ?? process.env.NEXT_PUBLIC_RFLGD_APP_KEY ?? ''
   if (!source) throw new Error('createEventPublisher: source (the app key) is required')
-  const doFetch = options.fetch ?? fetch
+  const timeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
+  const rawFetch = options.fetch ?? fetch
+  const doFetch: typeof fetch = async (input, init) => {
+    try {
+      return await rawFetch(input, { ...init, signal: AbortSignal.timeout(timeoutMs) })
+    } catch (error) {
+      throw new EventError(`events request unreachable: ${error instanceof Error ? error.message : String(error)}`, 0, 'network')
+    }
+  }
   const endpoint = `${config.baseUrl}/api/platform/events`
   const credentials = {
     [PUBLISH_SCOPE]: createClientCredentials(config, PUBLISH_SCOPE, doFetch),

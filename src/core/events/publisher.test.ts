@@ -124,6 +124,15 @@ describe('createEventPublisher', () => {
     await expect(publisher.fetchEvents()).rejects.toMatchObject({ status: 200, code: 'failed' })
   })
 
+  it('gives up on a platform request after requestTimeoutMs with status 0 and code network', async () => {
+    const hanging = ((_url: string, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal!.reason as Error))
+      })) as unknown as typeof fetch
+    const publisher = createEventPublisher({ ...options, fetch: hanging, requestTimeoutMs: 20 })
+    await expect(publisher.publish(input)).rejects.toMatchObject({ status: 0, code: 'network' })
+  })
+
   it('reads the source from NEXT_PUBLIC_RFLGD_APP_KEY when not given', async () => {
     vi.stubEnv('NEXT_PUBLIC_RFLGD_APP_KEY', 'kollega')
     const { fn, calls } = fakeFetch([token('t'), accepted(['x'])])
