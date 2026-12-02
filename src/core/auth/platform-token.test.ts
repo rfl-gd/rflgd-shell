@@ -482,8 +482,31 @@ describe('verifyPlatformToken (b)', () => {
     expect(res.headers.get('www-authenticate')).toContain('error="insufficient_scope"')
   })
 
-  it('tolerates 30 s of clock skew on exp', async () => {
-    expect(await verify(await platformJwt({ exp: now() - 10 }))).toMatchObject({ sub: 'person-1' })
+  it('tolerates 30 s of clock skew on exp, not 31', async () => {
+    expect(await verify(await platformJwt({ exp: now() - 29 }))).toMatchObject({ sub: 'person-1' })
+    const res = (await verify(await platformJwt({ exp: now() - 31 }))) as Response
+    expect(res).toBeInstanceOf(Response)
+    expect(res.status).toBe(401)
+  })
+
+  it('accepts aud given as an array that contains this app', async () => {
+    expect(await verify(await platformJwt({ aud: [CALLER, TARGET] }))).toMatchObject({ sub: 'person-1' })
+    const res = (await verify(await platformJwt({ aud: [CALLER, 'https://other.example.test'] }))) as Response
+    expect(res.status).toBe(401)
+  })
+
+  it('accepts a rotated key after one JWKS refetch, and fetches at most once a minute', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(Date.now() + 61_000) // past the refetch rate limit left by earlier tests
+    const rotated = await generateKeyPair('RS256')
+    servedKeys.push({ ...(await exportJWK(rotated.publicKey)), kid: 'k2', alg: 'RS256', use: 'sig' })
+    const before = jwksFetches
+    expect(await verify(await platformJwt({}, rotated.privateKey, 'k2'))).toMatchObject({ sub: 'person-1' })
+    expect(jwksFetches).toBe(before + 1)
+    // A second unknown kid within the minute does not reach the issuer again.
+    const res = (await verify(await platformJwt({}, strangerKey, 'k3'))) as Response
+    expect(res.status).toBe(401)
+    expect(jwksFetches).toBe(before + 1)
   })
 
   it('treats a trailing slash on the audience as the same resource', async () => {
