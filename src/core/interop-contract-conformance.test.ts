@@ -1,9 +1,9 @@
 import { exportJWK, generateKeyPair, SignJWT, type KeyLike } from 'jose'
-import { afterAll, beforeAll, vi } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { protectedResourceMetadata } from './auth/platform-token'
 import { receiveEvent } from './events/receiver'
-import { describeInteropContract } from './interop-contract-conformance'
+import { describeInteropContract, platformTokenTenant } from './interop-contract-conformance'
 import { onResolve, resolveRefRequest } from './refs/resolve'
 
 const ORIGIN = 'https://app.example.test'
@@ -52,6 +52,8 @@ describeInteropContract({
   origin: `${ORIGIN}/`,
   issuer: `${ISSUER}/`,
   eventsSecret: EVENTS_SECRET,
+  appKey: 'app',
+  resolvable: { kind: 'kind', id: '1' },
   platformToken: () => {
     const now = Math.floor(Date.now() / 1000)
     return new SignJWT({ iss: ISSUER, aud: ORIGIN, sub: 'person-1', azp: 'caller-client', org_slug: 'acme' })
@@ -60,4 +62,19 @@ describeInteropContract({
       .setExpirationTime(now + 300)
       .sign(signingKey)
   },
+})
+
+describe('platformTokenTenant', () => {
+  it('reads org_slug from an unverified JWT', () => {
+    const payload = btoa(JSON.stringify({ org_slug: 'acme' })).replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_')
+    expect(platformTokenTenant(`h.${payload}.s`)).toBe('acme')
+  })
+
+  it.each([
+    ['an opaque token', 'opaque-access-token', /three segments.*got 1 segment/],
+    ['a payload that is no JSON', 'h.!!!.s', /no base64url JSON/],
+    ['a JWT without org_slug', `h.${btoa(JSON.stringify({ sub: 'p' }))}.s`, /org_slug is missing/],
+  ])('names the cause for %s', (_label, token, message) => {
+    expect(() => platformTokenTenant(token)).toThrow(message)
+  })
 })
