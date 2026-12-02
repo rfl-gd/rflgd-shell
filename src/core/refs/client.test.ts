@@ -131,6 +131,14 @@ describe('resolveRef', () => {
     expect(calls.resolves).toHaveLength(1)
   })
 
+  it('throws unknown_route for a 404 that is not the resolve route\'s own, and does not cache it', async () => {
+    resolveAnswer = () => new Response('<html><body>404</body></html>', { status: 404, headers: { 'content-type': 'text/html' } })
+    await expect(resolveRef(session, 'rflgd://acme/crm/customer/9', config)).rejects.toMatchObject({ status: 404, code: 'unknown_route' })
+    resolveAnswer = () => Response.json({ error: 'unknown' }, { status: 404 })
+    await expect(resolveRef(session, 'rflgd://acme/crm/customer/9', config)).rejects.toMatchObject({ code: 'unknown_route' })
+    expect(calls.resolves).toHaveLength(2)
+  })
+
   it('refuses a reference to another tenant locally, without a request', async () => {
     await expect(resolveRef(session, 'rflgd://other/crm/customer/42', config)).rejects.toMatchObject({
       name: 'RefError',

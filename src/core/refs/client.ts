@@ -67,8 +67,9 @@ async function appBaseUrls(session: ShellSession, platformUrl: string, doFetch: 
 
 /**
  * The entity `ref` points at as the person may see it, or null when the owning
- * app answers 404 (unknown, or no right: the contract keeps them apart from
- * nobody). Throws `RefError`: `invalid_ref`; `foreign_tenant` (400) when the
+ * app answers 404 `not_found` (unknown, or no right: the contract keeps them
+ * apart from nobody). Throws `RefError`: `invalid_ref`; `unknown_route` (404)
+ * when the app answers another 404 (no resolve route, not cached); `foreign_tenant` (400) when the
  * session's tenant is not the reference's, without a request; `unknown_app`
  * (404) when the tenant has no ready booking of that app; `unauthorized` (401)
  * when the platform refuses the session's access token (refresh it first);
@@ -96,11 +97,13 @@ export async function resolveRef(session: ShellSession, ref: string, options: Re
     headers: { accept: 'application/json' },
     cache: 'no-store',
   })
+  const body = (await res.json().catch(() => ({}))) as Partial<ResolvedRef> & { error?: unknown }
   if (res.status === 404) {
+    // Only the route's own 404 means "unknown or not visible"; an HTML 404 is an app without the route.
+    if (body.error !== 'not_found') throw new RefError(`app ${parsed.app} offers no resolve route`, 404, 'unknown_route')
     caches().refs.set(key, { value: null, expiresAt: Date.now() + RESOLVE_CACHE_MS })
     return null
   }
-  const body = (await res.json().catch(() => ({}))) as Partial<ResolvedRef> & { error?: unknown }
   if (!res.ok) {
     throw new RefError(`resolve failed (${res.status})`, res.status, typeof body.error === 'string' ? body.error : 'resolve_failed')
   }
