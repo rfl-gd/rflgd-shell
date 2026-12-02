@@ -1,6 +1,6 @@
 {
   "name": "@reflagged/shell",
-  "version": "2.3.0",
+  "version": "3.0.0-alpha.1",
   "description": "Shared app shell for Reflagged services — OIDC auth, SSO, app switcher",
   "type": "module",
   "sideEffects": false,
@@ -82,6 +82,11 @@
       "import": "./dist/api/oidc-backchannel-logout.js",
       "default": "./dist/api/oidc-backchannel-logout.js"
     },
+    "./api/oauth-protected-resource": {
+      "types": "./dist/api/oauth-protected-resource.d.ts",
+      "import": "./dist/api/oauth-protected-resource.js",
+      "default": "./dist/api/oauth-protected-resource.js"
+    },
     "./package.json": "./package.json",
     "./components/ServiceIcon": {
       "types": "./dist/components/ServiceIcon.d.ts",
@@ -109,6 +114,11 @@
       "types": "./dist/directory.d.ts",
       "import": "./dist/directory.js",
       "default": "./dist/directory.js"
+    },
+    "./interop": {
+      "types": "./dist/interop.d.ts",
+      "import": "./dist/interop.js",
+      "default": "./dist/interop.js"
     },
     "./notifications/blocks": {
       "types": "./dist/notifications/blocks.d.ts",

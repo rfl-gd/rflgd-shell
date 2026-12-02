@@ -117,6 +117,115 @@ The route must be reachable without a session: middleware and auth gates leave
 `"oidcBackchannelLogoutPath": "/api/oidc/backchannel-logout"`; the platform
 registers it with the app's OIDC client when the app is provisioned or updated.
 
+## Interop (since 3.0.0-alpha.1)
+
+How apps on the platform call each other in the name of the signed-in person
+(Interop contract, V0 identity; the platform side is described in
+rflgd-base `docs/INTEGRATION.md`, section "Interop"). The platform is the only
+token issuer: the calling app exchanges the person's platform access token for
+a short-lived JWT bound to the target app, and the target checks it locally.
+Apps on 2.x keep working; they take no part in interop.
+
+### `GET /.well-known/oauth-protected-resource`
+
+Required of every app that offers tools or APIs to other apps (RFC 9728). A
+caller that follows `authorization_servers` (Botspawn's platform MCP) learns
+where to exchange.
+
+| Case | Status | Body |
+|------|--------|------|
+| `GET` or `HEAD` | 200 | `{"resource":"<app base URL>","authorization_servers":["<OIDC_ISSUER>"],"scopes_supported":[…],"bearer_methods_supported":["header"]}`, `Cache-Control: public, max-age=3600` |
+| Any other method | 405 | `{"error":"method_not_allowed"}` |
+| Shell not configured (Next route only) | 503 | `{"error":"oidc-not-configured"}` |
+
+`resource` is the app's base URL without a trailing slash, taken from
+`RFLGD_SERVER_URL`, else `NEXT_PUBLIC_SERVER_URL` (`loadOidcEnv().baseUrl`), the
+same value `verifyPlatformToken` must get as `audience`; `scopes_supported`
+comes from `RFLGD_INTEROP_SCOPES` (space-separated, `read` by default) and
+names the coarse scopes the app's tools understand (`tools.mcp.scopes` in the
+manifest, from V1). The route must be reachable without a session: middleware
+and auth gates leave `/.well-known/*` alone.
+
+```ts
+// app/.well-known/oauth-protected-resource/route.ts
+export { GET, dynamic, runtime } from '@reflagged/shell/api/oauth-protected-resource'
+```
+
+Next 15.5 serves the dot folder as a route without a rewrite. TypeScript
+leaves dot directories out of wildcard `include` patterns (microsoft/TypeScript#49555), so
+an app on Next before 15.5 adds `"app/.well-known/**/*"` to `include` in its
+`tsconfig.json`; otherwise a handler written in that file is not typechecked.
+
+### Accepting platform tokens (`verifyPlatformToken`)
+
+A route another app calls (an MCP server, an API) reads the bearer token with
+`verifyPlatformToken(req, { audience })` from `@reflagged/shell/interop`.
+`audience` is this app's base URL, or a list of it and the URLs callers address
+directly (its MCP URL): `resource` may be any absolute URL whose origin is a
+booked app's base URL, and `aud` is that URL normalised (path kept; no query,
+fragment or trailing slash). The
+check is local: signature against the platform's JWKS (from the issuer's
+discovery document, fetched again for an unknown `kid` at most once a minute,
+shared with the back-channel logout), `iss` = `OIDC_ISSUER`, `aud` = audience,
+`exp`, and the claims `sub`, `azp`, `org_slug` present; `requiredScope` lists
+scopes the token's `scope` must contain. No call to the platform per request.
+
+| Case | Result |
+|------|--------|
+| Token valid | `PlatformPrincipal`: `sub`, `orgSlug` (the tenant), `orgRole`, `scope` (the requested scopes, or null without a `scope` claim), `azp` (the calling app's client id), `app` (its module key, `rflgd_app`), `email`, `name`, `actor` (`{ sub }` of an impersonating admin, from `act`; absent otherwise), `claims` |
+| No bearer token | 401, `WWW-Authenticate: Bearer resource_metadata="<app>/.well-known/oauth-protected-resource"` |
+| Signature, `iss`, `aud`, `exp` or a required claim fails | 401, same header plus `error="invalid_token"`, body `{"error":"invalid_token"}` |
+| A required scope is missing | 403, header with `error="insufficient_scope"`, body `{"error":"insufficient_scope"}` |
+
+In V0 the platform passes the requested `scope` through unchanged; a token
+without the claim stands for the set the app declared, so `requiredScope` is
+enforced only when the claim is present and the app applies its own scope logic
+otherwise (`scope === null`).
+
+The failure cases come back as a finished `Response`; the route returns it as it
+is. The challenge names the metadata document on the origin of the first audience. The app then acts as the person in `sub` with that person's rights: the
+token's scope narrows, it never widens. With `actor` present the app logs both.
+
+```ts
+import { verifyPlatformToken } from '@reflagged/shell/interop'
+import { protectedResourceContext } from '@reflagged/shell/next'
+
+export async function POST(req: Request) {
+  // The same base URL the metadata route publishes as `resource`.
+  const { resource } = protectedResourceContext()!
+  const auth = await verifyPlatformToken(req, { audience: [resource, `${resource}/api/mcp`], requiredScope: ['read'] })
+  if (auth instanceof Response) return auth
+  // auth.sub, auth.orgSlug, auth.scope, auth.actor?.sub
+}
+```
+
+Hosts outside Next take `audience` from `loadOidcEnv().baseUrl` (`./core`),
+which is what `protectedResourceContext()` reads.
+
+### Calling another app (`exchangeToken`, `fetchAsPerson`)
+
+`exchangeToken(session, resourceUrl)` trades the session's platform access
+token for a JWT addressed to the app at `resourceUrl` (RFC 8693 token exchange
+at `<OIDC_ISSUER>/token`, `resource` per RFC 8707: an absolute URL on a
+booked app, path allowed, without query, fragment or trailing slash; client authentication with the module's own OIDC
+client from `OIDC_CLIENT_ID`/`OIDC_CLIENT_SECRET`). The token lives five
+minutes and is cached in the process per person and resource until 30 s before
+it expires. `fetchAsPerson(session, resourceUrl, input, init)` sends it as
+`Authorization: Bearer` and, when the target answers 401, exchanges once more
+and retries once.
+
+The session is the `ShellSession` from `sessions.load(req)`; the helper reads
+`sub` and `accessToken`. It does not refresh the session: an expired access
+token is refused by the platform as `invalid_grant`, and the caller refreshes
+with `sessions.refresh` and saves with `sessions.save`, as `shellInfo` does.
+Platform refusals arrive as `TokenRequestError` with `status` and `code`
+(`invalid_grant`, `invalid_target` when the person has no access to the target
+in this tenant, `invalid_scope`, `not_configured` without a module client); a
+platform that cannot be reached or does not answer within the deadline
+(`requestTimeoutMs`, 5 s) is `status` 0 with code `network`.
+`createTokenExchange(options)` builds an instance with explicit client,
+`fetch` or timeout.
+
 ## Dark mode
 
 A `.dark` class on an ancestor switches the shell components to their dark
@@ -161,3 +270,9 @@ an external `callbackUrl` is neither a server error nor the redirect target;
 `/api/oidc/signout` redirects. Stub the provider's discovery document
 (`fetch`) and the OIDC environment the routes read, as the shell's own test
 does (`src/core/shell-contract-conformance.test.ts`).
+
+`describeInteropContract({ handle, origin, issuer })` from the same entry checks
+the interop part: `/.well-known/oauth-protected-resource` answers 200 JSON whose
+`resource` is `origin`, whose `authorization_servers` contains `issuer` and
+whose `scopes_supported` is an array of strings. It is a separate suite, so apps
+on 2.x keep running `describeShellContract` unchanged.

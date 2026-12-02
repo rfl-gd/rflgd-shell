@@ -45,6 +45,12 @@ jobs:
             exit 1
           fi
 
-      - run: npm publish --access public
+      # A pre-release (vX.Y.Z-alpha.N) goes under the dist-tag `next`, so consumers
+      # resolving `latest` (Renovate, `pnpm add`) never pick it up by accident.
+      - name: Publish
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          if [[ "$TAG" == *-* ]]; then DIST_TAG=next; else DIST_TAG=latest; fi
+          npm publish --access public --tag "$DIST_TAG"
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
