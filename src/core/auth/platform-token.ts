@@ -130,14 +130,25 @@ export function createTokenExchange(options: TokenExchangeOptions = {}): TokenEx
     }
   }
 
+  /** Exchanges in flight, so concurrent calls for one person and resource share a platform request. */
+  const pending = new Map<string, Promise<CachedToken>>()
+
   async function exchangeToken(session: ShellSession, resourceUrl: string, options?: { scope?: string }) {
     const resource = normalizeResource(resourceUrl)
     const key = cacheKey(session, resource, options?.scope)
     const cached = cache.get(key)
     if (cached && cached.expiresAt - EXCHANGE_SKEW_MS > Date.now()) return cached.token
-    const fresh = await exchange(session, resource, options?.scope)
-    cache.set(key, fresh)
-    return fresh.token
+    let inFlight = pending.get(key)
+    if (!inFlight) {
+      inFlight = exchange(session, resource, options?.scope)
+        .then((fresh) => {
+          cache.set(key, fresh)
+          return fresh
+        })
+        .finally(() => pending.delete(key))
+      pending.set(key, inFlight)
+    }
+    return (await inFlight).token
   }
 
   return {

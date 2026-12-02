@@ -157,6 +157,24 @@ describe('exchangeToken (a)', () => {
     expect(seen.tokenRequests).toHaveLength(4)
   })
 
+  it('shares one platform request between concurrent exchanges of the same person and resource', async () => {
+    const [a, b] = await Promise.all([exchange.exchangeToken(session, TARGET), exchange.exchangeToken(session, `${TARGET}/`)])
+    expect(a).toBe(b)
+    expect(seen.tokenRequests).toHaveLength(1)
+    // A different resource in the same tick is its own request.
+    await Promise.all([exchange.exchangeToken(session, CALLER), exchange.exchangeToken(session, TARGET)])
+    expect(seen.tokenRequests).toHaveLength(2)
+  })
+
+  it('drops a failed in-flight exchange so the next call tries again', async () => {
+    const stale = { ...session, accessToken: 'stale' }
+    const results = await Promise.allSettled([exchange.exchangeToken(stale, TARGET), exchange.exchangeToken(stale, TARGET)])
+    expect(results.map((r) => r.status)).toEqual(['rejected', 'rejected'])
+    expect(seen.tokenRequests).toHaveLength(1)
+    await expect(exchange.exchangeToken(stale, TARGET)).rejects.toMatchObject({ code: 'invalid_grant' })
+    expect(seen.tokenRequests).toHaveLength(2)
+  })
+
   it('assumes five minutes when the platform omits expires_in', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     issuedTtl = undefined
