@@ -181,10 +181,19 @@ export type PlatformPrincipal = {
   sub: string
   orgSlug: string
   orgRole: string | null
-  /** The coarse scopes the calling app was granted for this target (`scope` claim, split). */
-  scope: string[]
+  /**
+   * The scopes the calling app requested for this target (`scope` claim, split),
+   * or null when the token carries no `scope`: the app's declared set applies
+   * then, and `requiredScope` is not enforced.
+   */
+  scope: string[] | null
   /** OIDC client id of the calling app (`azp`). */
   azp: string
+  /** Module key of the calling app as booked (`rflgd_app`), when the platform sends it. */
+  app?: string
+  /** The person's email and name, when the platform knows them. */
+  email?: string
+  name?: string
   /** The platform admin impersonating the person (`act.sub`, RFC 8693 §4.1); absent without impersonation. */
   actor?: { sub: string }
   /** Every claim of the token, for apps that need more than the typed fields. */
@@ -192,8 +201,12 @@ export type PlatformPrincipal = {
 }
 
 export type VerifyPlatformTokenOptions = {
-  /** This app's base URL as the platform knows it: the `aud` an exchanged token must carry. */
-  audience: string
+  /**
+   * The `aud` an exchanged token may carry: this app's base URL, or a list of
+   * it and the URLs callers address directly (its MCP URL). The first one
+   * names the metadata document in the challenge.
+   */
+  audience: string | string[]
   /** The platform's issuer; `OIDC_ISSUER` when omitted. */
   issuer?: string
   /** Scopes the route needs; every one must be in the token's `scope`. */
@@ -244,7 +257,8 @@ export async function verifyPlatformToken(
   req: Request,
   options: VerifyPlatformTokenOptions,
 ): Promise<PlatformPrincipal | Response> {
-  const audience = normalizeResource(options.audience)
+  const audiences = (Array.isArray(options.audience) ? options.audience : [options.audience]).map(normalizeResource)
+  const audience = audiences[0]
   const token = bearerToken(req)
   if (!token) return unauthorizedResponse(audience)
 
@@ -254,7 +268,7 @@ export async function verifyPlatformToken(
   let claims: JWTPayload
   try {
     claims = await verifyWithIssuerKeys(token, await issuerKeys(issuer), {
-      audience,
+      audience: audiences,
       requiredClaims: ['sub', 'exp', 'azp', 'org_slug'],
       clockTolerance: VERIFY_CLOCK_TOLERANCE_S,
     })
@@ -262,8 +276,8 @@ export async function verifyPlatformToken(
     return unauthorizedResponse(audience, 'invalid_token', error instanceof Error ? error.message : 'unverifiable token')
   }
 
-  const scope = typeof claims.scope === 'string' ? claims.scope.split(' ').filter(Boolean) : []
-  const missing = (options.requiredScope ?? []).filter((s) => !scope.includes(s))
+  const scope = typeof claims.scope === 'string' ? claims.scope.split(' ').filter(Boolean) : null
+  const missing = scope ? (options.requiredScope ?? []).filter((s) => !scope.includes(s)) : []
   if (missing.length) return unauthorizedResponse(audience, 'insufficient_scope', `scope ${missing.join(' ')} required`)
 
   try {
@@ -274,6 +288,9 @@ export async function verifyPlatformToken(
       scope,
       azp: requiredString(claims, 'azp'),
       claims,
+    }
+    for (const [field, claim] of [['app', 'rflgd_app'], ['email', 'email'], ['name', 'name']] as const) {
+      if (typeof claims[claim] === 'string' && claims[claim]) principal[field] = claims[claim] as string
     }
     if (claims.act !== undefined) {
       if (!claims.act || typeof claims.act !== 'object') throw new Error('act malformed')

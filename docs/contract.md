@@ -153,7 +153,10 @@ export { GET, dynamic, runtime } from '@reflagged/shell/api/oauth-protected-reso
 
 A route another app calls (an MCP server, an API) reads the bearer token with
 `verifyPlatformToken(req, { audience })` from `@reflagged/shell/interop`.
-`audience` is this app's base URL (a trailing slash does not matter). The
+`audience` is this app's base URL, or a list of it and the URLs callers address
+directly (its MCP URL): `resource` may be any absolute URL whose origin is a
+booked app's base URL, and `aud` is that URL normalised (path kept; no query,
+fragment or trailing slash). The
 check is local: signature against the platform's JWKS (from the issuer's
 discovery document, fetched again for an unknown `kid` at most once a minute,
 shared with the back-channel logout), `iss` = `OIDC_ISSUER`, `aud` = audience,
@@ -162,13 +165,18 @@ scopes the token's `scope` must contain. No call to the platform per request.
 
 | Case | Result |
 |------|--------|
-| Token valid | `PlatformPrincipal`: `sub`, `orgSlug` (the tenant), `orgRole`, `scope[]`, `azp` (the calling app's client id), `actor` (`{ sub }` of an impersonating admin, from `act`; absent otherwise), `claims` |
+| Token valid | `PlatformPrincipal`: `sub`, `orgSlug` (the tenant), `orgRole`, `scope` (the requested scopes, or null without a `scope` claim), `azp` (the calling app's client id), `app` (its module key, `rflgd_app`), `email`, `name`, `actor` (`{ sub }` of an impersonating admin, from `act`; absent otherwise), `claims` |
 | No bearer token | 401, `WWW-Authenticate: Bearer resource_metadata="<app>/.well-known/oauth-protected-resource"` |
 | Signature, `iss`, `aud`, `exp` or a required claim fails | 401, same header plus `error="invalid_token"`, body `{"error":"invalid_token"}` |
 | A required scope is missing | 403, header with `error="insufficient_scope"`, body `{"error":"insufficient_scope"}` |
 
+In V0 the platform passes the requested `scope` through unchanged; a token
+without the claim stands for the set the app declared, so `requiredScope` is
+enforced only when the claim is present and the app applies its own scope logic
+otherwise (`scope === null`).
+
 The failure cases come back as a finished `Response`; the route returns it as it
-is. The app then acts as the person in `sub` with that person's rights: the
+is. The challenge names the metadata document of the first audience. The app then acts as the person in `sub` with that person's rights: the
 token's scope narrows, it never widens. With `actor` present the app logs both.
 
 ```ts
@@ -185,8 +193,8 @@ export async function POST(req: Request) {
 
 `exchangeToken(session, resourceUrl)` trades the session's platform access
 token for a JWT addressed to the app at `resourceUrl` (RFC 8693 token exchange
-at `<OIDC_ISSUER>/token`, `resource` per RFC 8707: absolute URL without query,
-fragment or trailing slash; client authentication with the module's own OIDC
+at `<OIDC_ISSUER>/token`, `resource` per RFC 8707: an absolute URL on a
+booked app, path allowed, without query, fragment or trailing slash; client authentication with the module's own OIDC
 client from `OIDC_CLIENT_ID`/`OIDC_CLIENT_SECRET`). The token lives five
 minutes and is cached in the process per person and resource until 30 s before
 it expires. `fetchAsPerson(session, resourceUrl, input, init)` sends it as

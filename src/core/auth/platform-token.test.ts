@@ -179,6 +179,11 @@ describe('exchangeToken (a)', () => {
     expect(seen.tokenRequests).toHaveLength(2)
   })
 
+  it('keeps a path on the resource (an MCP URL) and normalises only the trailing slash', async () => {
+    await exchange.exchangeToken(session, `${TARGET}/api/mcp/`)
+    expect(seen.tokenRequests[0].get('resource')).toBe(`${TARGET}/api/mcp`)
+  })
+
   it('refuses a resource with a query or fragment', async () => {
     await expect(exchange.exchangeToken(session, `${TARGET}/?x=1`)).rejects.toThrow(TypeError)
     expect(seen.tokenRequests).toHaveLength(0)
@@ -308,6 +313,31 @@ describe('verifyPlatformToken (b)', () => {
       /^Bearer resource_metadata="[^"]+", error="invalid_token"(, error_description="[^"]*")?$/,
     )
     expect(await res.json()).toEqual({ error: 'invalid_token' })
+  })
+
+  it('accepts any of several audiences (base URL and MCP URL) and challenges with the first', async () => {
+    const audience = [`${TARGET}/`, `${TARGET}/api/mcp/`]
+    expect(await verifyPlatformToken(request(await platformJwt({ aud: `${TARGET}/api/mcp` })), { audience, issuer: ISSUER }))
+      .toMatchObject({ sub: 'person-1' })
+    expect(await verifyPlatformToken(request(await platformJwt({ aud: TARGET })), { audience, issuer: ISSUER }))
+      .toMatchObject({ sub: 'person-1' })
+    const res = (await verifyPlatformToken(request(), { audience, issuer: ISSUER })) as Response
+    expect(res.headers.get('www-authenticate')).toBe(
+      `Bearer resource_metadata="${TARGET}/.well-known/oauth-protected-resource"`,
+    )
+  })
+
+  it('passes rflgd_app, email and name through when present', async () => {
+    const full = await verify(await platformJwt({ rflgd_app: 'botspawn', email: 'p1@example.test', name: 'P One' }))
+    expect(full).toMatchObject({ app: 'botspawn', email: 'p1@example.test', name: 'P One' })
+    const bare = (await verify(await platformJwt())) as object
+    expect(bare).not.toHaveProperty('app')
+    expect(bare).not.toHaveProperty('email')
+  })
+
+  it('reports a missing scope claim as null and leaves requiredScope to the app then', async () => {
+    const result = await verify(await platformJwt({ scope: undefined }), { requiredScope: ['memory:write'] })
+    expect(result).toMatchObject({ sub: 'person-1', scope: null })
   })
 
   it('passes an impersonating admin through as actor (act.sub, RFC 8693 §4.1)', async () => {

@@ -54,9 +54,10 @@ Configure the app's identity:
   ```ts
   // An MCP or API route another app calls
   import { verifyPlatformToken } from '@reflagged/shell/interop'
-  const auth = await verifyPlatformToken(req, { audience: process.env.NEXT_PUBLIC_SERVER_URL! })
+  const base = process.env.NEXT_PUBLIC_SERVER_URL!
+  const auth = await verifyPlatformToken(req, { audience: [base, `${base}/api/mcp`] })
   if (auth instanceof Response) return auth // 401 with the RFC 9728 challenge, or 403 insufficient_scope
-  // auth.sub, auth.orgSlug, auth.orgRole, auth.scope, auth.azp, auth.actor?.sub
+  // auth.sub, auth.orgSlug, auth.orgRole, auth.scope, auth.azp, auth.app, auth.actor?.sub
   ```
 
   ```ts
