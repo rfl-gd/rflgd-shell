@@ -207,7 +207,9 @@ token is refused by the platform as `invalid_grant`, and the caller refreshes
 with `sessions.refresh` and saves with `sessions.save`, as `shellInfo` does.
 Platform refusals arrive as `TokenRequestError` with `status` and `code`
 (`invalid_grant`, `invalid_target` when the person has no access to the target
-in this tenant, `invalid_scope`, `not_configured` without a module client).
+in this tenant, `invalid_scope`, `not_configured` without a module client); a
+platform that cannot be reached or does not answer within the deadline
+(`requestTimeoutMs`, 5 s) is `status` 0 with code `network`.
 `createTokenExchange(options)` builds an instance with explicit client,
 `fetch` or timeout.
 

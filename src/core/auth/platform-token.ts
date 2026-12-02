@@ -52,7 +52,9 @@ export type TokenExchange = {
    * cached per person and resource until shortly before it expires. Throws
    * `TokenRequestError` when the platform refuses (e.g. `invalid_grant` for
    * a stale subject token — refresh the session first, as `shellInfo` does —
-   * or `invalid_target` when the person has no access to the target app).
+   * or `invalid_target` when the person has no access to the target app), and
+   * with `status` 0 and code `network` when the platform cannot be reached or
+   * does not answer within `requestTimeoutMs`.
    */
   exchangeToken(session: ShellSession, resourceUrl: string, options?: { scope?: string }): Promise<string>
   /**
@@ -107,14 +109,24 @@ export function createTokenExchange(options: TokenExchangeOptions = {}): TokenEx
       resource,
     })
     if (scope) body.set('scope', scope)
-    const res = await platformFetch(`${config.issuer}/token`, {
-      method: 'POST',
-      headers: {
-        authorization: `Basic ${btoa(`${encodeURIComponent(config.clientId)}:${encodeURIComponent(config.clientSecret)}`)}`,
-        'content-type': 'application/x-www-form-urlencoded',
-      },
-      body,
-    })
+    let res: Response
+    try {
+      res = await platformFetch(`${config.issuer}/token`, {
+        method: 'POST',
+        headers: {
+          authorization: `Basic ${btoa(`${encodeURIComponent(config.clientId)}:${encodeURIComponent(config.clientSecret)}`)}`,
+          'content-type': 'application/x-www-form-urlencoded',
+        },
+        body,
+      })
+    } catch (error) {
+      // A dead network or the deadline: no HTTP status, so status 0 and one code for both.
+      throw new TokenRequestError(
+        `token exchange unreachable: ${error instanceof Error ? error.message : String(error)}`,
+        0,
+        'network',
+      )
+    }
     const payload = (await res.json().catch(() => ({}))) as {
       access_token?: string
       expires_in?: number

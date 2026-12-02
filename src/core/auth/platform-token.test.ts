@@ -64,6 +64,8 @@ let jwksFetches = 0
 let seen: Seen
 let targetAnswers: ((token: string) => Response)[]
 let issuedTtl: number | undefined = 300
+/** How the stubbed token endpoint behaves: answer, fail like a dead network, or never answer. */
+let tokenEndpoint: 'ok' | 'throw' | 'hang' = 'ok'
 
 beforeAll(async () => {
   const pair = await generateKeyPair('RS256')
@@ -82,6 +84,12 @@ beforeAll(async () => {
         return Response.json({ keys: servedKeys })
       }
       if (href === `${ISSUER}/token` || href === `${OTHER_ISSUER}/token`) {
+        if (tokenEndpoint === 'throw') throw new TypeError('fetch failed')
+        if (tokenEndpoint === 'hang') {
+          return new Promise<Response>((_, reject) =>
+            init?.signal?.addEventListener('abort', () => reject(init.signal?.reason as Error)),
+          )
+        }
         const form = new URLSearchParams(String(init?.body))
         seen.tokenRequests.push(form)
         seen.tokenAuth.push(new Headers(init?.headers).get('authorization'))
@@ -118,6 +126,7 @@ beforeEach(() => {
   seen = { tokenRequests: [], tokenAuth: [], targetTokens: [], targetHeaders: [] }
   targetAnswers = []
   issuedTtl = 300
+  tokenEndpoint = 'ok'
   exchange = createTokenExchange(config)
 })
 afterEach(() => {
@@ -217,6 +226,21 @@ describe('exchangeToken (a)', () => {
   it('keeps a path on the resource (an MCP URL) and normalises only the trailing slash', async () => {
     await exchange.exchangeToken(session, `${TARGET}/api/mcp/`)
     expect(seen.tokenRequests[0].get('resource')).toBe(`${TARGET}/api/mcp`)
+  })
+
+  it('maps a failed connection to the platform to TokenRequestError network', async () => {
+    tokenEndpoint = 'throw'
+    await expect(exchange.exchangeToken(session, TARGET)).rejects.toMatchObject({
+      name: 'TokenRequestError',
+      status: 0,
+      code: 'network',
+    })
+  })
+
+  it('gives up on a platform that never answers after requestTimeoutMs, as TokenRequestError network', async () => {
+    tokenEndpoint = 'hang'
+    const quick = createTokenExchange({ ...config, requestTimeoutMs: 20 })
+    await expect(quick.exchangeToken(session, TARGET)).rejects.toMatchObject({ code: 'network' })
   })
 
   it('refuses a resource with a query or fragment', async () => {
