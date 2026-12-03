@@ -46,9 +46,8 @@ person; the platform side is rflgd-base `docs/INTEGRATION.md`, chapter
 „Interop: wie Apps miteinander sprechen“). Nothing here is needed to keep
 running on 3.0 without interop.
 
-1. **Install 3.0 and wire the three routes.** `pnpm add @reflagged/shell@next`
-   (3.0.0 is published under the `next` tag until the first apps have wired the
-   routes) and add one file each:
+1. **Install 3.0 and wire the three routes.** `pnpm add @reflagged/shell@latest`
+   and add one file each:
 
    ```ts
    // app/.well-known/oauth-protected-resource/route.ts
@@ -139,9 +138,7 @@ code) and the sections below.
   `tsconfig.json` (TypeScript skips dot directories in wildcards). `describeInteropContract` in `./testing` checks the new route. The
   major version marks the new required route; apps on 2.x run unchanged and
   take no part in interop. Details in [the contract](docs/contract.md#interop-since-300-alpha1).
-  Pre-releases are published under the npm tag `next` and not rolled out;
-  `3.0.0` is tagged once Cockpit, Memory and the demo app have wired the
-  events and resolve routes (the fan-out bump would fail their suites before).
+  `3.0.0` sets the required routes for apps that take part in interop.
 
 - **Interop: events between apps.** `3.0.0-alpha.2` adds the event part of
   the contract in `@reflagged/shell/events` (and `./core`): a CloudEvents 1.0
