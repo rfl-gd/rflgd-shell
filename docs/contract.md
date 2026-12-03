@@ -11,7 +11,26 @@ fulfil the HTTP part as they are. Other servers wire the handlers from
 
 ## Routes
 
-All paths are on the app's own origin.
+All paths are on the app's own origin. From 3.0.0 the contract names these
+routes; the Next route files in the table fulfil each one as they are:
+
+| Route | Required of | Since | Next route file (`@reflagged/shell/api/…`) |
+|-------|-------------|-------|---------------------------------------------|
+| `GET /api/shell-info` | every app | 1.x | `shell-info` |
+| `GET /api/oidc/signin` | every app | 1.x | `oidc-signin` |
+| `GET /api/oidc/callback` (the registered `redirect_uri`) | every app | 1.x | `oidc-callback` |
+| `GET /api/oidc/signout` (`POST` too) | every app | 1.x | `oidc-signout` |
+| `POST /api/oidc/backchannel-logout` | every app | 2.2 | `oidc-backchannel-logout` |
+| `GET /.well-known/oauth-protected-resource` | every app that takes part in interop | 3.0.0-alpha.1 | `oauth-protected-resource` |
+| `POST /api/rflgd/events` | every app that takes part in interop | 3.0.0-alpha.2 | `rflgd-events` |
+| `GET /api/rflgd/resolve` | every app that takes part in interop | 3.0.0 | `rflgd-resolve` |
+
+Middleware and auth gates leave `/api/oidc/*`, `/.well-known/*` and
+`/api/rflgd/*` alone. `describeShellContract` checks the first group,
+`describeInteropContract` the second (see "Checking an app"); the module
+check of the platform runs the interop suite for every revision that declares
+`tools`, `events` or `keys` (rflgd-base package 3.2). An app that takes no part
+in interop adds none of the three interop routes and runs as before.
 
 ### `GET /api/shell-info`
 
@@ -440,6 +459,28 @@ info, loaded by `BrandSwitcher` (or `<TenantTheme />` in apps without it) as
 The shell components read both, always with the Reflagged brass fallback. Apps
 point their own tokens at them the same way (see the README's "Tenant
 branding").
+
+## Environment
+
+The shell reads its configuration from the environment. The platform injects
+the first group with every booking; the app sets the rest (`NEXT_PUBLIC_*` at
+build time).
+
+| Variable | Set by | Read for |
+|----------|--------|----------|
+| `OIDC_ISSUER` | platform | Discovery, JWKS, sign-in, back-channel logout, token exchange (`<issuer>/token`), client-credentials of the publisher |
+| `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` | platform | The app's own OIDC client: sign-in, `exchangeToken`, `createEventPublisher`, `resolveRef` |
+| `AUTH_SECRET` | platform | Signing the session cookie |
+| `NEXT_PUBLIC_SERVER_URL` | platform | The app's base URL: `redirect_uri`, `resource` of the protected-resource metadata, `audience` for `verifyPlatformToken` |
+| `RFLGD_SERVER_URL` | app (hosts outside Next) | Base URL when there is no `NEXT_PUBLIC_SERVER_URL`; the first non-empty wins |
+| `RFLGD_EVENTS_SECRET` | platform, only for a manifest with `events` | HMAC secret of `POST /api/rflgd/events`; the Next route answers 503 `events-not-configured` without it |
+| `NEXT_PUBLIC_RFLGD_APP_KEY` | app | Module key: "aktuell" in the palette, `source` of published events, the app check of `/api/rflgd/resolve` (503 `app-key-not-configured` without it) |
+| `NEXT_PUBLIC_RFLGD_APP_LABEL` | app | Display name in `BrandSwitcher` |
+| `RFLGD_INTEROP_SCOPES` | app, optional | `scopes_supported` of the protected-resource metadata, space-separated; default `read`. The platform does not inject it |
+| `OIDC_SCOPES` | app, optional | Scopes requested at sign-in; default `openid profile email offline_access rflgd:memberships` |
+| `RFLGD_DEFAULT_USER_ROLE` | app, optional | Role for users the Payload strategy creates; default `user` |
+| `RFLGD_SIGNED_OUT_PATH` | app, optional | Landing page after sign-out; default `/login?signed-out=1` |
+| `RFLGD_DIRECTORY_ENFORCE` | app, optional | `false` keeps a session alive although the platform reported the person lost access |
 
 ## Checking an app
 

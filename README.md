@@ -39,6 +39,72 @@ Configure the app's identity:
   [Outside Next.js](#outside-nextjs-vite-hono-remix)). Without a provider the
   components fall back to the env vars above.
 
+## Interop in five steps
+
+How an app joins the interop contract (apps call each other as the signed-in
+person; the platform side is rflgd-base `docs/INTEGRATION.md`, chapter
+„Interop: wie Apps miteinander sprechen“). Nothing here is needed to keep
+running on 3.0 without interop.
+
+1. **Install 3.0 and wire the three routes.** `pnpm add @reflagged/shell@next`
+   (3.0.0 is published under the `next` tag until the first apps have wired the
+   routes) and add one file each:
+
+   ```ts
+   // app/.well-known/oauth-protected-resource/route.ts
+   export { GET, dynamic, runtime } from '@reflagged/shell/api/oauth-protected-resource'
+   // app/api/rflgd/events/route.ts
+   export { POST, dynamic, runtime } from '@reflagged/shell/api/rflgd-events'
+   // app/api/rflgd/resolve/route.ts
+   export { GET, dynamic, runtime } from '@reflagged/shell/api/rflgd-resolve'
+   ```
+
+   Middleware and auth gates leave `/.well-known/*` and `/api/rflgd/*` alone.
+   Environment: `RFLGD_EVENTS_SECRET` arrives from the platform once the
+   manifest declares `events`; `RFLGD_INTEROP_SCOPES` (optional, default
+   `read`) names the scopes your tools understand; `NEXT_PUBLIC_RFLGD_APP_KEY`
+   is already set.
+
+2. **Declare in `rflgd.json` what you offer and need.** `tools.mcp` (path,
+   label, scopes of your MCP server) and `tools.uses` (apps you call, with
+   scopes); `events.publish` (types `rflgd.<your-key>.<entity>.<verb>` with a
+   JSON-schema file for `data` in the repo) and `events.subscribe`; `keys.provides`
+   once the platform accepts it (rflgd-base package 3.2). Every new block is a
+   new right: the commit waits for a platform admin.
+
+3. **Accept platform tokens and act as the person.** In every route another
+   app calls (your MCP server, an API):
+
+   ```ts
+   import { verifyPlatformToken } from '@reflagged/shell/interop'
+   import { protectedResourceContext } from '@reflagged/shell/next'
+   const { resource } = protectedResourceContext()!
+   const auth = await verifyPlatformToken(req, { audience: [resource, `${resource}/api/mcp`] })
+   if (auth instanceof Response) return auth
+   // act as auth.sub with that person's rights; auth.scope narrows, never widens
+   ```
+
+   Answer references to your own entities with `onResolve(kind, handler)` next
+   to the resolve route, and events you subscribed to with
+   `onEvent(type, handler)` next to the events route.
+
+4. **Call the others.** `fetchAsPerson(session, targetBaseUrl, url, init)`
+   exchanges the session's token for the target and sends the request;
+   `createEventPublisher({ source })` publishes and catches up (`fetchEvents`);
+   `resolveRef(session, 'rflgd://<tenant>/<app>/<kind>/<id>')` follows a
+   reference. All of them act as the signed-in person; there is no app-to-app
+   call without one.
+
+5. **Prove conformance.** Add `describeInteropContract({ handle, origin,
+   issuer, eventsSecret, appKey, resolvable?, platformToken })` from
+   `@reflagged/shell/testing` next to `describeShellContract` and keep it
+   green: without it the platform grants no `tools`, `events` or `keys`. Then a
+   platform admin approves the new rights and switches the tenant on („Interop:
+   Token-Tausch erlauben“, „Interop: Ereignisse erlauben“).
+
+Details: [the contract](docs/contract.md) (routes, environment, every status
+code) and the sections below.
+
 ## Changes in 3.0
 
 - **Interop: apps call each other as the signed-in person.** `3.0.0-alpha.1`
