@@ -104,6 +104,16 @@ running on 3.0 without interop.
 Details: [the contract](docs/contract.md) (routes, environment, every status
 code) and the sections below.
 
+## Changes in 3.1
+
+- **Tenant palette of the instance, before the first paint.** The palette now
+  follows the tenant that booked the instance (`RFLGD_TENANT_SLUG`), not the
+  signed-in person's active organisation. The new server component
+  `TenantThemeStyle` renders it into `<head>`, so reloads and navigation no
+  longer show the fallback palette first. Mount it once (Payload: as an admin
+  provider), see [Tenant branding](#tenant-branding). `/api/shell-info` adds
+  `instance` beside the platform's answer.
+
 ## Changes in 3.0
 
 - **Interop: apps call each other as the signed-in person.** `3.0.0-alpha.1`
