@@ -679,11 +679,46 @@ palette carries `data-brand-switcher` too).
 
 ## Tenant branding
 
-`BrandSwitcher` shows the tenant's logo mark and loads the tenant palette from
-the platform (`org.themeCssUrl` in `/api/shell-info`) as
-`<link id="rflgd-tenant-theme">`. Modules without the switcher render
-`<TenantTheme />` from `@reflagged/shell/components/TenantTheme` once in the root
-layout.
+The palette belongs to the instance: the tenant that booked the app
+(`RFLGD_TENANT_SLUG`, injected by the platform), whoever is signed in. A
+platform admin on a customer instance sees the customer's colours.
+
+Render the palette on the server, so the first paint already has it. Without
+this the page shows the brass fallback until `/api/shell-info` has answered,
+on every reload. `TenantThemeStyle` is a server component; it loads
+`<platform>/api/branding/theme.css?tenant=<slug>` (cached five minutes per
+process) and renders it as a `<style>` that React hoists into `<head>`.
+
+```ts
+// Payload: payload.config.ts (the generated admin layout is not yours to edit)
+admin: {
+  components: {
+    providers: ['@reflagged/shell/components/TenantThemeStyle#TenantThemeStyle'],
+  },
+},
+```
+
+```tsx
+// Next App Router: the root layout
+import { TenantThemeStyle } from '@reflagged/shell/components/TenantThemeStyle'
+
+<body>
+  <TenantThemeStyle />
+  {children}
+</body>
+```
+
+Run `payload generate:importmap` after adding the provider. Outside a booking
+(local development without `RFLGD_TENANT_SLUG`) it renders nothing.
+
+`BrandSwitcher` also loads the palette on the client (`instance.themeCssUrl`
+in `/api/shell-info`) as `<link id="rflgd-tenant-theme">`, unless
+`TenantThemeStyle` already rendered it, and sets the favicon. Modules without
+the switcher render `<TenantTheme />` from
+`@reflagged/shell/components/TenantTheme` once in the root layout for the same.
+The favicon is the tenant's logo mark when the signed-in person's active
+organisation belongs to the instance tenant; for anyone else the app's own
+icon stays, because the platform sends only the logos of that organisation.
 
 The stylesheet defines, on `:root`:
 

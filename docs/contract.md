@@ -58,6 +58,13 @@ Shell info fields the components read: `user` (`email`, `name`, `role`),
 `impersonation`, `unreadNotifications`. Older platforms omit some; the
 components fall back.
 
+When the booking names its tenant (`RFLGD_TENANT_SLUG`), the handler adds
+`instance` beside the platform's fields: `tenantSlug`, `themeCssUrl` (the
+instance tenant's palette, whatever organisation the person has active) and
+`faviconUrl` (the active organisation's logo mark when it belongs to the
+instance tenant, else null). The components prefer `instance` over `org` for
+palette and favicon.
+
 ### `GET /api/oidc/signin?callbackUrl=<path>`
 
 Starts the SSO flow directly: a 307 to the identity provider's authorization
@@ -448,9 +455,14 @@ app adds nothing. Without `.dark` they render light. Apps do not set the
 
 ## Theme tokens
 
-The tenant palette comes from the platform: `org.themeCssUrl` in the shell
-info, loaded by `BrandSwitcher` (or `<TenantTheme />` in apps without it) as
-`<link id="rflgd-tenant-theme">`. It sets on `:root`:
+The tenant palette is the instance tenant's and comes from the platform
+(`<platform>/api/branding/theme.css?tenant=<RFLGD_TENANT_SLUG>`). The server
+component `TenantThemeStyle` renders it into `<head>` before the first paint
+(`<style data-href="rflgd-tenant-theme">`). Without it, `BrandSwitcher` (or
+`<TenantTheme />` in apps without it) loads `instance.themeCssUrl` of the shell
+info, or `org.themeCssUrl` outside a booking, as
+`<link id="rflgd-tenant-theme">` once the shell info has answered. It sets on
+`:root`:
 
 - `--brass-50` … `--brass-900`: RGB channels (`125 85 26`) of the tenant-tinted
   brass scale.
@@ -473,6 +485,7 @@ build time).
 | `AUTH_SECRET` | platform | Signing the session cookie |
 | `NEXT_PUBLIC_SERVER_URL` | platform | The app's base URL: `redirect_uri`, `resource` of the protected-resource metadata, `audience` for `verifyPlatformToken` |
 | `RFLGD_SERVER_URL` | app (hosts outside Next) | Base URL when there is no `NEXT_PUBLIC_SERVER_URL`; the first non-empty wins |
+| `RFLGD_TENANT_SLUG` | platform | The instance tenant: its palette (`TenantThemeStyle`, `instance` in the shell info). `TENANT_SLUG` is read when it is missing |
 | `RFLGD_EVENTS_SECRET` | platform, only for a manifest with `events` | HMAC secret of `POST /api/rflgd/events`; the Next route answers 503 `events-not-configured` without it |
 | `NEXT_PUBLIC_RFLGD_APP_KEY` | app | Module key: "aktuell" in the palette, `source` of published events, the app check of `/api/rflgd/resolve` (503 `app-key-not-configured` without it) |
 | `NEXT_PUBLIC_RFLGD_APP_LABEL` | app | Display name in `BrandSwitcher` |

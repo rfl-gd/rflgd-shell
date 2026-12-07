@@ -44,6 +44,8 @@ export default defineConfig([
       payload: 'src/payload/index.ts',
       testing: 'src/testing/index.ts',
       ...Object.fromEntries(legacyPaths.map((path) => [path, `src/entries/${path}.ts`])),
+      // A server component: it must not carry the client directive of the React entries below.
+      'components/TenantThemeStyle': 'src/entries/components/TenantThemeStyle.ts',
     },
     format: ['esm'],
     dts: true,

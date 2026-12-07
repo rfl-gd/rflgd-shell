@@ -6,6 +6,7 @@ import { parseSetCookie } from '../core/http'
 import type { ProtectedResourceContext } from '../core/auth/platform-token'
 import type { OidcContext } from '../core/oidc-signin'
 import type { ShellInfoContext } from '../core/shell-info'
+import { instanceTenantSlug } from '../core/tenant-theme'
 
 /** The core OIDC context from the environment with the cookie session store, or null when unconfigured. */
 export function oidcContext(): OidcContext | null {
@@ -17,7 +18,11 @@ export function oidcContext(): OidcContext | null {
 export function shellInfoContext(): ShellInfoContext | null {
   const env = loadOidcEnv()
   if (!env) return null
-  return { platformUrl: env.issuer.replace(/\/oidc\/?$/, ''), sessions: cookieSessionStore(env) }
+  return {
+    platformUrl: env.issuer.replace(/\/oidc\/?$/, ''),
+    sessions: cookieSessionStore(env),
+    tenantSlug: instanceTenantSlug(),
+  }
 }
 
 /**
