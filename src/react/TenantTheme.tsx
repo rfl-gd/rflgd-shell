@@ -1,7 +1,15 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import {
+  faviconHref,
+  TENANT_THEME_STYLE_HREF,
+  tenantBranding,
+  type InstanceBranding,
+} from '../core/tenant-theme'
 import { useShellConfig } from './shell-config'
+
+export { faviconHref, tenantBranding }
 
 const THEME_LINK_ID = 'rflgd-tenant-theme'
 const FAVICON_LINK_ID = 'rflgd-tenant-favicon'
@@ -11,10 +19,14 @@ const FAVICON_LINK_ID = 'rflgd-tenant-favicon'
  * `--brass-50` … `--brass-900` (RGB channels) and `--rflgd-brand-primary`.
  * Modules point their own tokens at it with a brass fallback, e.g.
  * `--primary: rgb(var(--brass-700, 125 85 26))`.
+ *
+ * Does nothing when `TenantThemeStyle` already rendered the palette on the
+ * server: that one is in the first paint and always the instance's.
  */
 export function useTenantTheme(href: string | null | undefined): void {
   useEffect(() => {
     if (!href) return
+    if (document.querySelector(`style[data-href="${TENANT_THEME_STYLE_HREF}"]`)) return
     const existing = document.getElementById(THEME_LINK_ID) as HTMLLinkElement | null
     if (existing) {
       if (existing.href !== href) existing.href = href
@@ -26,23 +38,6 @@ export function useTenantTheme(href: string | null | undefined): void {
     link.href = href
     document.head.appendChild(link)
   }, [href])
-}
-
-/**
- * Which stored image becomes the favicon.
- *
- * The mark is the square asset made for small sizes; the wide logo squeezed
- * into 16×16 looks poor but still tells you which tab you are on. A tenant may
- * have neither — then the tab stays blank rather than showing somebody else's
- * logo, which is worse than no icon at all.
- *
- * Pure on purpose: the choice is the part worth testing, the DOM work below
- * only repeats what `useTenantTheme` has been doing since 1.x.
- */
-export function faviconHref(
-  org: { logoMarkUrl?: string | null; logoUrl?: string | null } | null | undefined,
-): string | null {
-  return org?.logoMarkUrl?.trim() || org?.logoUrl?.trim() || null
 }
 
 /**
@@ -106,8 +101,7 @@ export function useTenantFavicon(href: string | null | undefined): void {
  */
 export function TenantTheme(): null {
   const { shellInfoUrl } = useShellConfig()
-  const [href, setHref] = useState<string | null>(null)
-  const [icon, setIcon] = useState<string | null>(null)
+  const [branding, setBranding] = useState<ReturnType<typeof tenantBranding>>({ themeCssUrl: null, faviconUrl: null })
   useEffect(() => {
     let cancel = false
     fetch(shellInfoUrl, { credentials: 'include' })
@@ -115,6 +109,7 @@ export function TenantTheme(): null {
       .then(
         (
           d: {
+            instance?: InstanceBranding | null
             org?: {
               themeCssUrl?: string | null
               logoMarkUrl?: string | null
@@ -123,8 +118,7 @@ export function TenantTheme(): null {
           } | null,
         ) => {
           if (cancel) return
-          setHref(d?.org?.themeCssUrl ?? null)
-          setIcon(faviconHref(d?.org))
+          setBranding(tenantBranding(d))
         },
       )
       .catch(() => undefined)
@@ -132,7 +126,7 @@ export function TenantTheme(): null {
       cancel = true
     }
   }, [shellInfoUrl])
-  useTenantTheme(href)
-  useTenantFavicon(icon)
+  useTenantTheme(branding.themeCssUrl)
+  useTenantFavicon(branding.faviconUrl)
   return null
 }

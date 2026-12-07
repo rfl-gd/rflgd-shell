@@ -130,4 +130,38 @@ describe('shellInfo', () => {
     expect(await res.json()).toEqual({ user: { email: 'a@b' } })
     expect(sessions.saved.length).toBe(0)
   })
+
+  it('adds the instance tenant\'s branding for a person of another tenant', async () => {
+    // A Reflagged admin signed in to the MRK instance: the platform answers with
+    // the admin's own organisation, the palette still has to be MRK's.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        Response.json({
+          user: { email: 'admin@reflagged.test', role: 'superadmin' },
+          org: {
+            slug: 'reflagged',
+            logoMarkUrl: `${platformUrl}/media/reflagged.png`,
+            themeCssUrl: `${platformUrl}/api/branding/theme.css?tenant=reflagged&v=1`,
+          },
+        }),
+      ),
+    )
+    const sessions = memorySessionStore({ session })
+    const res = await shellInfo(req, { platformUrl, sessions, tenantSlug: 'mrk' })
+    const body = await res.json()
+    expect(body.org.slug).toBe('reflagged')
+    expect(body.instance).toEqual({
+      tenantSlug: 'mrk',
+      themeCssUrl: `${platformUrl}/api/branding/theme.css?tenant=mrk`,
+      faviconUrl: null,
+    })
+  })
+
+  it('leaves out the instance without a body to add it to', async () => {
+    stubUpstream(200)
+    const sessions = memorySessionStore({ session })
+    const res = await shellInfo(req, { platformUrl, sessions, tenantSlug: null })
+    expect(await res.json()).toEqual({ user: { email: 'a@b' } })
+  })
 })

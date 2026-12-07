@@ -32,6 +32,11 @@
       "import": "./dist/components/TenantTheme.js",
       "default": "./dist/components/TenantTheme.js"
     },
+    "./components/TenantThemeStyle": {
+      "types": "./dist/components/TenantThemeStyle.d.ts",
+      "import": "./dist/components/TenantThemeStyle.js",
+      "default": "./dist/components/TenantThemeStyle.js"
+    },
     "./auth/oidc-config": {
       "types": "./dist/auth/oidc-config.d.ts",
       "import": "./dist/auth/oidc-config.js",

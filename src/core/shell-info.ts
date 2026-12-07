@@ -1,5 +1,6 @@
 import { jsonResponse } from './http'
 import type { ShellSession, ShellSessionStore } from './session-store'
+import { instanceBranding } from './tenant-theme'
 
 /**
  * Renew the access token this many seconds before its declared expiry, so a
@@ -8,7 +9,12 @@ import type { ShellSession, ShellSessionStore } from './session-store'
  */
 export const REFRESH_SKEW_SECONDS = 30
 
-export type ShellInfoContext = { platformUrl: string; sessions: ShellSessionStore }
+export type ShellInfoContext = {
+  platformUrl: string
+  sessions: ShellSessionStore
+  /** The tenant that booked this instance; adds `instance` to the answer. */
+  tenantSlug?: string | null
+}
 
 /**
  * Answers the shell's user/app info by asking the platform's `/api/shell/me`
@@ -68,6 +74,13 @@ export async function shellInfo(req: Request, ctx: ShellInfoContext): Promise<Re
     return jsonResponse({ error: 'upstream-failed', status: upstream.status }, upstream.status)
   }
 
-  const res = jsonResponse(await upstream.json())
+  const res = jsonResponse(withInstance(await upstream.json(), ctx))
   return refreshedSession ? sessions.save(req, refreshedSession, res) : res
+}
+
+/** Adds the instance tenant's branding beside the platform's answer, which stays unchanged. */
+function withInstance(body: unknown, { platformUrl, tenantSlug }: ShellInfoContext): unknown {
+  if (!tenantSlug || !body || typeof body !== 'object' || Array.isArray(body)) return body
+  const { org } = body as { org?: Parameters<typeof instanceBranding>[1] }
+  return { ...body, instance: instanceBranding({ platformUrl, tenantSlug }, org) }
 }

@@ -8,6 +8,11 @@ describe.skipIf(!existsSync('dist'))('dist', () => {
     expect(readFileSync('dist/react.js', 'utf8').startsWith("'use client'")).toBe(true)
   })
 
+  it('the server component entry carries no client directive', () => {
+    // As a client component Next and Payload could not await it on the server.
+    expect(readFileSync('dist/components/TenantThemeStyle.js', 'utf8')).not.toContain("'use client'")
+  })
+
   it('legacy component entries share the react chunk instead of inlining it', () => {
     const src = readFileSync('dist/components/BrandSwitcher.js', 'utf8')
     expect(src).toMatch(/from ['"]\.\.?\/.*chunk-[A-Za-z0-9]+\.js['"]/)

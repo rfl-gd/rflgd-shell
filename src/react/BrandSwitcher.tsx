@@ -7,7 +7,8 @@ import { ImpersonationCapsule, type ImpersonationInfo } from './ImpersonationCap
 import { ServiceIcon } from './ServiceIcon'
 import { useShellConfig } from './shell-config'
 import { ShellThemeStyle, shellColor } from './shell-theme'
-import { faviconHref, useTenantFavicon, useTenantTheme } from './TenantTheme'
+import type { InstanceBranding } from '../core/tenant-theme'
+import { tenantBranding, useTenantFavicon, useTenantTheme } from './TenantTheme'
 
 type Booking = {
   id: string
@@ -47,6 +48,8 @@ type ShellInfo = {
   baseUrl: string
   /** Set while a platform admin acts as this user (rflgd-base ≥ Oct 2026). */
   impersonation?: ImpersonationInfo | null
+  /** Branding of the instance's tenant, added by the shell's own route when the booking names it. */
+  instance?: InstanceBranding | null
 }
 
 /**
@@ -240,8 +243,9 @@ export function BrandSwitcher() {
     }
   }, [open])
 
-  useTenantTheme(shell?.org?.themeCssUrl)
-  useTenantFavicon(faviconHref(shell?.org))
+  const branding = tenantBranding(shell)
+  useTenantTheme(branding.themeCssUrl)
+  useTenantFavicon(branding.faviconUrl)
 
   const orgName = shell?.org?.name ?? null
   const baseUrl = httpUrl(shell?.baseUrl) ?? 'https://app.rfl.gd'
