@@ -106,6 +106,12 @@ code) and the sections below.
 
 ## Changes in 3.1
 
+- **3.1.1: every platform icon in the app switcher.** `ServiceIcon` bundles
+  all icons rflgd-base may send (`MODULE_ICON_NAMES`): `Activity`,
+  `BotMessageSquare`, `ClipboardList`, `FileSearch`, `FileSpreadsheet`,
+  `PhoneCall`, `ScanSearch`, `Sparkles` and `WandSparkles` were missing, so
+  those services showed their initial (#37).
+
 - **Tenant palette of the instance, before the first paint.** The palette now
   follows the tenant that booked the instance (`RFLGD_TENANT_SLUG`), not the
   signed-in person's active organisation. The new server component
