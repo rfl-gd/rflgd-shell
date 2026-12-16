@@ -43,6 +43,8 @@ export default defineConfig([
       next: 'src/next/index.ts',
       payload: 'src/payload/index.ts',
       testing: 'src/testing/index.ts',
+      'module-check': 'src/module-check/index.ts',
+      'module-check-cli': 'src/module-check/cli.ts',
       ...Object.fromEntries(legacyPaths.map((path) => [path, `src/entries/${path}.ts`])),
       // A server component: it must not carry the client directive of the React entries below.
       'components/TenantThemeStyle': 'src/entries/components/TenantThemeStyle.ts',
