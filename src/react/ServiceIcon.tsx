@@ -1,19 +1,28 @@
 'use client'
 
 import {
+  Activity,
   AudioLines,
   Bot,
+  BotMessageSquare,
   Box,
   Brain,
+  ClipboardList,
   Contact,
   Factory,
+  FileSearch,
+  FileSpreadsheet,
   Gauge,
   ListMusic,
   MailPlus,
   MessageSquareText,
   PenTool,
+  PhoneCall,
+  ScanSearch,
   ShieldCheck,
+  Sparkles,
   Users,
+  WandSparkles,
   Waypoints,
   type LucideIcon,
 } from 'lucide-react'
@@ -37,19 +46,28 @@ import {
  * unfinished, and adding the icon here is a one-line fix.
  */
 const ICONS: Record<string, LucideIcon> = {
+  Activity,
   AudioLines,
   Bot,
+  BotMessageSquare,
   Box,
   Brain,
+  ClipboardList,
   Contact,
   Factory,
+  FileSearch,
+  FileSpreadsheet,
   Gauge,
   ListMusic,
   MailPlus,
   MessageSquareText,
   PenTool,
+  PhoneCall,
+  ScanSearch,
   ShieldCheck,
+  Sparkles,
   Users,
+  WandSparkles,
   Waypoints,
 }
 
