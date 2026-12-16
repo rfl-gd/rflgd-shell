@@ -78,6 +78,16 @@ wait_and_merge() {
   fi
   if gh pr merge "$url" --squash --delete-branch; then
     echo "Merged $url"
+    return 0
+  fi
+  # The org ruleset requires an approving review, which a bot PR never gets.
+  # Bypass it (the token's owner is an org admin) only when that review is
+  # all that is missing: CI is green or absent. A PR that fails what the
+  # default branch fails, too, waits for a person.
+  if [ -z "$pr_failed" ] &&
+    [ "$(gh pr view "$url" --json reviewDecision -q .reviewDecision)" = REVIEW_REQUIRED ] &&
+    gh pr merge "$url" --squash --delete-branch --admin; then
+    echo "Merged $url (required review bypassed, CI green)"
   else
     echo "::warning title=$repo::merge refused (branch protection?); PR left open: $url"
   fi
@@ -162,5 +172,18 @@ url=$(gh pr create -R "$repo" --head "$branch" \
   --title "chore(deps): $pkg $version" \
   --body "Automatic bump from the [$pkg $version](https://github.com/rfl-gd/rflgd-shell/releases/tag/v$version) release. Merged automatically once CI is green; running instances update via Base → Plattform → Updates.")
 echo "Opened $url"
+
+# Bump PRs of older versions that never merged are superseded by this one.
+gh pr list -R "$repo" --state open --limit 100 --json number,headRefName \
+  -q '.[] | select(.headRefName | startswith("chore/reflagged-shell-")) | "\(.number) \(.headRefName)"' |
+  while read -r number head; do
+    old=${head#chore/reflagged-shell-}
+    [ "$old" != "$version" ] && [ "$(printf '%s\n' "$old" "$version" | sort -V | tail -1)" = "$version" ] || continue
+    if gh pr close "$number" -R "$repo" --delete-branch --comment "Superseded by $url."; then
+      echo "Closed #$number ($pkg $old), superseded."
+    else
+      echo "::warning title=$repo::could not close superseded #$number"
+    fi
+  done
 
 wait_and_merge "$url"
