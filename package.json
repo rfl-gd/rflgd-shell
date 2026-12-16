@@ -184,17 +184,29 @@
       "types": "./dist/testing.d.ts",
       "import": "./dist/testing.js",
       "default": "./dist/testing.js"
-    }
+    },
+    "./module-check": {
+      "types": "./dist/module-check.d.ts",
+      "import": "./dist/module-check.js",
+      "default": "./dist/module-check.js"
+    },
+    "./rflgd.schema.json": "./dist/rflgd.schema.json"
+  },
+  "bin": {
+    "rflgd-check": "./dist/module-check-cli.js"
   },
   "scripts": {
-    "build": "tsup",
+    "build": "tsup && node scripts/build-rflgd-schema.mjs",
     "prepublishOnly": "pnpm build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
   "dependencies": {
+    "ajv": "^8.17.1",
+    "ajv-formats": "^3.0.1",
     "jose": "^5.10.0",
-    "oauth4webapi": "^3.6.0"
+    "oauth4webapi": "^3.6.0",
+    "zod": "^3.24.0"
   },
   "peerDependencies": {
     "lucide-react": ">=0.400.0",
@@ -215,7 +227,8 @@
     "react-dom": "^19.2.0",
     "tsup": "^8.5.1",
     "typescript": "^5.7.0",
-    "vitest": "^3.2.0"
+    "vitest": "^3.2.0",
+    "zod-to-json-schema": "^3.25.2"
   },
   "peerDependenciesMeta": {
     "next": {

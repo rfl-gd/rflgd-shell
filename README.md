@@ -104,6 +104,28 @@ running on 3.0 without interop.
 Details: [the contract](docs/contract.md) (routes, environment, every status
 code) and the sections below.
 
+## Changes in 3.2
+
+- **The platform's module check, before a commit reaches the base.**
+  `@reflagged/shell/module-check` holds the check rflgd-base runs on every
+  module commit (`runModuleCheck`, findings in German) and the `rflgd.json`
+  schema (`RepoManifestSchema`, `MODULE_ICON_NAMES`, `MODULE_SCOPES`,
+  `RESERVED_ENV`). rflgd-base imports it from here, so the two cannot drift.
+  Modules run it locally and in CI:
+
+  ```json
+  "scripts": { "rflgd:check": "rflgd-check . --strict" }
+  ```
+
+  `rflgd-check [dir] [--key <registered-key>] [--manifest <path>] [--strict]`
+  exits 1 on an error finding, with `--strict` also on a warning (e.g. an
+  unknown icon). `--key` checks that `key` equals the product key the module is
+  registered under. Not checked locally: `subdomain.taken` and
+  `platformEnv.ungranted` (they need the platform's registry).
+  `@reflagged/shell/rflgd.schema.json` is the JSON Schema of `rflgd.json` for
+  editors (VS Code: `json.schemas` with `fileMatch: ["rflgd.json"]`); do not add
+  a `$schema` key to `rflgd.json`, the strict manifest schema refuses it.
+
 ## Changes in 3.1
 
 - **3.1.1: every platform icon in the app switcher.** `ServiceIcon` bundles

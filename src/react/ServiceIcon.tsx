@@ -27,6 +27,8 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 
+import type { ModuleIconName } from '../module-check/icons'
+
 /**
  * The icon a service shows in the app switcher.
  *
@@ -45,7 +47,8 @@ import {
  * initial, as every service did before. Nothing breaks, it just looks
  * unfinished, and adding the icon here is a one-line fix.
  */
-const ICONS: Record<string, LucideIcon> = {
+// Every name the platform may send (MODULE_ICON_NAMES); the type fails when one is missing.
+const ICONS: Record<ModuleIconName | 'Gauge', LucideIcon> = {
   Activity,
   AudioLines,
   Bot,
@@ -82,7 +85,7 @@ export function ServiceIcon({
   label: string
   size?: number
 }) {
-  const Icon = name ? ICONS[name] : undefined
+  const Icon = name && Object.hasOwn(ICONS, name) ? ICONS[name as ModuleIconName] : undefined
   if (!Icon) return <>{label.slice(0, 1).toUpperCase()}</>
   return <Icon size={size} strokeWidth={1.75} aria-hidden />
 }
