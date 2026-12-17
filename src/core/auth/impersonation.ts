@@ -30,8 +30,7 @@ import { decodeJwt } from 'jose'
  * Expiry checks wait this long, so a module whose clock runs ahead does not
  * refuse tokens the platform still issues for the impersonation.
  */
-export const MAX_SKEW_MS = 5 * 60_000
-const EXPIRY_GRACE_MS = 60_000
+export const MAX_SKEW_MS = 60_000
 
 /** Name of the platform's impersonation cookie. */
 export const IMPERSONATION_COOKIE = 'rflgd-impersonation'
@@ -181,7 +180,7 @@ export function isImpersonationMismatch(
   const { now = Date.now(), issuer, moduleUrl } = options
   if (issuer && moduleUrl && !impersonationCookieReaches(issuer, moduleUrl)) return false
   const cookie = readImpersonationCookie(cookieHeader, now)
-  const active = cookie !== null && cookie.expiresAt + EXPIRY_GRACE_MS > now
+  const active = cookie !== null && cookie.expiresAt + MAX_SKEW_MS > now
   const signedInBeforeCookie =
     cookie?.issuedAt != null && (session.signedInAt ?? 0) < cookie.issuedAt
 
@@ -191,7 +190,7 @@ export function isImpersonationMismatch(
     // the expiry the platform signed into the session wins. After a "+30 min"
     // this costs one silent sign-in, which brings the new expiry along.
     const expiresAt = session.impersonation.expiresAt
-    if (expiresAt !== null && expiresAt + EXPIRY_GRACE_MS <= now) return true
+    if (expiresAt !== null && expiresAt + MAX_SKEW_MS <= now) return true
     return cookie.jti !== session.impersonation.jti && signedInBeforeCookie
   }
 
