@@ -1,6 +1,8 @@
 import { randomBytes } from 'node:crypto'
 import type { AuthStrategy } from 'payload'
 
+import { isImpersonationMismatch } from '../core/auth/impersonation'
+import { loadOidcEnv } from '../core/auth/oidc-config'
 import { loadAppConfig } from '../core/config'
 import { isSessionAccessRevoked } from '../core/directory/user-access'
 import { sessionCookieValue, verifySessionCookie } from '../core/auth/oidc-cookie'
@@ -67,11 +69,19 @@ export function createOidcStrategy(options?: {
       const secret = process.env.AUTH_SECRET
       if (!secret) return { user: null }
 
-      const token = sessionCookieValue(headers.get('cookie'))
+      const cookieHeader = headers.get('cookie')
+      const token = sessionCookieValue(cookieHeader)
       if (!token) return { user: null }
 
       const session = await verifySessionCookie(secret, token)
       if (!session?.email) return { user: null }
+      // An impersonation started, switched or ended since this sign-in. Payload
+      // then sends the person to its login, which the shell middleware turns
+      // into a fresh platform sign-in.
+      const env = loadOidcEnv()
+      if (isImpersonationMismatch(session, cookieHeader, { issuer: env?.issuer, moduleUrl: env?.baseUrl })) {
+        return { user: null }
+      }
       // The base said this user lost access to the module. The admin then
       // falls back to the sign-in route, which clears the cookie and sends the
       // user to the base. Never waits for the base; unknown answers keep the
