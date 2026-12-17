@@ -1,6 +1,7 @@
 import { SignJWT, jwtVerify } from 'jose'
 import type { OidcSessionToken } from './oidc-config'
 import { OIDC_COOKIE, OIDC_SESSION_TTL } from './oidc-config'
+import { actorFromClaim, storedImpersonation, type SessionActor, type SessionImpersonation } from './impersonation'
 import { isSessionRevoked } from './revocations'
 
 const ALG = 'HS256'
@@ -27,6 +28,8 @@ export async function signSessionCookie(
     accessibleServices?: string[] | null
     sid?: string | null
     signedInAt?: number | null
+    impersonation?: SessionImpersonation | null
+    act?: SessionActor | null
   },
 ): Promise<string> {
   return new SignJWT({
@@ -44,6 +47,8 @@ export async function signSessionCookie(
     accessibleServices: payload.accessibleServices ?? null,
     sid: payload.sid ?? null,
     signedInAt: payload.signedInAt ?? null,
+    impersonation: payload.impersonation ?? null,
+    act: payload.act ?? null,
   })
     .setProtectedHeader({ alg: ALG })
     .setIssuedAt()
@@ -91,6 +96,9 @@ export async function verifySessionCookie(
         : null,
       sid,
       signedInAt,
+      // Undefined rather than null when absent, so a session reads back as it was saved.
+      impersonation: storedImpersonation(payload.impersonation) ?? undefined,
+      act: actorFromClaim(payload.act) ?? undefined,
       iat: payload.iat ?? 0,
       exp: payload.exp ?? 0,
     }

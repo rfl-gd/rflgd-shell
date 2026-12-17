@@ -1,5 +1,6 @@
 import * as oauth from 'oauth4webapi'
 
+import { actorFromClaim, impersonationFromClaim } from './auth/impersonation'
 import { OIDC_STATE_COOKIE, secureCookies } from './auth/oidc-config'
 import { deniedPage, providerErrorCode } from './denied-page'
 import { cookieValue, deleteCookie, jsonResponse, redirectResponse } from './http'
@@ -116,6 +117,10 @@ export async function oidcCallback(req: Request, ctx: OidcContext): Promise<Resp
     sid: asString(claims.sid),
     // On the platform's clock, like a logout token's `iat` it is compared with.
     signedInAt: typeof claims.iat === 'number' ? claims.iat * 1000 : Date.now(),
+    // Present while a platform admin acts as this person: pins the session to
+    // that impersonation (see isImpersonationMismatch) and names the admin.
+    impersonation: impersonationFromClaim(claims.rflgd_impersonation),
+    act: actorFromClaim(claims.act),
   }
 
   // Checked again here: the state cookie is the browser's to change.

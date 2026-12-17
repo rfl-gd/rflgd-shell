@@ -1,3 +1,5 @@
+import type { SessionActor, SessionImpersonation } from './impersonation'
+
 export const OIDC_COOKIE = 'rflgd-session'
 export const OIDC_STATE_COOKIE = 'rflgd-oidc-state'
 export const OIDC_SESSION_TTL = 60 * 60 * 24 * 30
@@ -42,6 +44,15 @@ export type OidcSessionToken = {
    * before shell 2.2.
    */
   signedInAt?: number | null
+  /**
+   * The platform impersonation this session was minted in (the ID token's
+   * `rflgd_impersonation` claim), null for an ordinary sign-in. Every session
+   * read compares it with the platform's impersonation cookie and refuses the
+   * session when they disagree (see `isImpersonationMismatch`).
+   */
+  impersonation?: SessionImpersonation | null
+  /** The admin acting as the person while impersonating (RFC 8693 `act` claim), else null. */
+  act?: SessionActor | null
   iat: number
   exp: number
 }

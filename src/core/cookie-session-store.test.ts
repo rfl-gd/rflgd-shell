@@ -1,3 +1,4 @@
+import { SignJWT } from 'jose'
 import { describe, expect, it, vi } from 'vitest'
 import { signSessionCookie } from './auth/oidc-cookie'
 import type { OidcEnv } from './auth/oidc-config'
@@ -80,5 +81,44 @@ describe('cookieSessionStore', () => {
   it('end deletes the session cookie with the login attributes', async () => {
     const res = await store.end(req, jsonResponse({}))
     expect(res.headers.get('set-cookie')).toMatch(/^rflgd-session=; Path=\/; Max-Age=0; HttpOnly; SameSite=lax$/)
+  })
+
+  describe('with an impersonation cookie of the platform', () => {
+    const impersonationCookie = async (jti: string, tenant: string, issuedAt: number) =>
+      `rflgd-impersonation=${await new SignJWT({ target_tenant_id: Number(tenant), expires_at: Date.now() + 3_600_000 })
+        .setProtectedHeader({ alg: 'HS256' })
+        .setJti(jti)
+        .setIssuedAt(Math.floor(issuedAt / 1000))
+        .sign(new TextEncoder().encode('p'.repeat(32)))}`
+    const loadWith = async (s: ShellSession, extraCookie: string) => {
+      const cookie = `rflgd-session=${await signSessionCookie(env.authSecret, s)}; ${extraCookie}`
+      return store.load(new Request('https://app.example.test/', { headers: { cookie } }))
+    }
+
+    it('refuses an ordinary session of the impersonated tenant signed in before the impersonation', async () => {
+      const ordinary = { ...session, tenantId: '7', signedInAt: Date.now() - 600_000 }
+      expect(await loadWith(ordinary, await impersonationCookie('imp-1', '7', Date.now() - 60_000))).toBeNull()
+    })
+
+    it('loads the session of that impersonation, with its marker and act', async () => {
+      const marked: ShellSession = {
+        ...session,
+        tenantId: '7',
+        signedInAt: Date.now() - 30_000,
+        impersonation: { jti: 'imp-1', adminUserId: '15', tenantId: '7', expiresAt: Date.now() + 3_600_000 },
+        act: { sub: '15' },
+      }
+      const loaded = await loadWith(marked, await impersonationCookie('imp-1', '7', Date.now() - 60_000))
+      expect(loaded).toMatchObject({ impersonation: { jti: 'imp-1' }, act: { sub: '15' } })
+    })
+
+    it('refuses an impersonated session once the impersonation cookie is gone', async () => {
+      const marked: ShellSession = {
+        ...session,
+        tenantId: '7',
+        impersonation: { jti: 'imp-1', adminUserId: '15', tenantId: '7', expiresAt: Date.now() + 3_600_000 },
+      }
+      expect(await loadWith(marked, 'other=1')).toBeNull()
+    })
   })
 })

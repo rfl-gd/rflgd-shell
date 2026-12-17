@@ -104,6 +104,28 @@ running on 3.0 without interop.
 Details: [the contract](docs/contract.md) (routes, environment, every status
 code) and the sections below.
 
+## Changes in 3.3
+
+- **Platform impersonation ("Einloggen als") reaches existing module sessions.**
+  A session minted while a platform admin acts as a customer carries the
+  impersonation (`session.impersonation`: `jti`, `adminUserId`, `tenantId`,
+  `expiresAt`) and the impersonator (`session.act.sub`, RFC 8693 `act`), from
+  the ID token's `rflgd_impersonation` and `act` claims. Every session read
+  (`cookieSessionStore.load`, the Payload strategy) compares it with the
+  platform's `rflgd-impersonation` cookie, which the browser sends to every
+  `*.rfl.gd` host, and refuses the session when an impersonation of its tenant
+  started, switched or ended since the sign-in. The module then signs in again
+  and the platform decides who that is. This needs no back-channel delivery,
+  survives restarts and works across replicas. Nothing to change for apps on
+  the shell's routes, store and Payload strategy; apps with their own session
+  reads call `isImpersonationMismatch(session, cookieHeader, { issuer,
+  moduleUrl })` and treat `true` like no session (see below). Use
+  `session.act` to show who acts and to attribute writes during an
+  impersonation. The cookie is read unverified, so
+  it only ever triggers a sign-in: an impersonated session also ends at the
+  expiry signed into it (after "+30 min" that is one silent sign-in, which
+  fetches the new expiry), and a cookie issued in the future is ignored.
+
 ## Changes in 3.2
 
 - **The platform's module check, before a commit reaches the base.**
@@ -657,14 +679,21 @@ own session handling:
 
 ```ts
 import { Hono } from 'hono'
-import { backchannelLogout, isSessionRevoked, loadOidcEnv, shellInfo } from '@reflagged/shell/core'
+import { backchannelLogout, isImpersonationMismatch, isSessionRevoked, loadOidcEnv, shellInfo } from '@reflagged/shell/core'
 import type { ShellSessionStore } from '@reflagged/shell/core'
 
 const sessions: ShellSessionStore = {
-  // A session the platform logged out (back-channel logout) must not load.
+  // A session the platform logged out (back-channel logout), or one from
+  // before an impersonation started, switched or ended, must not load.
   load: async (req) => {
     const session = await mySessions.read(req)
-    return session && !isSessionRevoked(session) ? session : null
+    if (!session || isSessionRevoked(session)) return null
+    const env = loadOidcEnv()!
+    const stale = isImpersonationMismatch(session, req.headers.get('cookie'), {
+      issuer: env.issuer,
+      moduleUrl: env.baseUrl,
+    })
+    return stale ? null : session
   },
   refresh: async (req, session) => mySessions.refreshTokens(session),
   save: async (req, session, res) => mySessions.write(session, res),

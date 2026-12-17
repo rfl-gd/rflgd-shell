@@ -1,5 +1,6 @@
 import { OIDC_COOKIE, OIDC_SESSION_TTL, secureCookies } from './auth/oidc-config'
 import type { OidcEnv } from './auth/oidc-config'
+import { isImpersonationMismatch } from './auth/impersonation'
 import { sessionCookieValue, signSessionCookie, verifySessionCookie } from './auth/oidc-cookie'
 import { refreshAccessToken } from './auth/oidc-refresh'
 import { deleteCookie, setCookie } from './http'
@@ -14,10 +15,15 @@ export function clearSessionCookieOn(res: Response): void {
 export function cookieSessionStore(env: OidcEnv): ShellSessionStore {
   return {
     async load(req) {
-      const token = sessionCookieValue(req.headers.get('cookie'))
+      const cookieHeader = req.headers.get('cookie')
+      const token = sessionCookieValue(cookieHeader)
       if (!token) return null
       const verified = await verifySessionCookie(env.authSecret, token)
       if (!verified) return null
+      // An impersonation started, switched or ended since this sign-in: the
+      // session is someone else's now; signing in again asks the platform.
+      const moduleUrl = env.baseUrl || req.url
+      if (isImpersonationMismatch(verified, cookieHeader, { issuer: env.issuer, moduleUrl })) return null
       const { iat: _iat, exp: _exp, ...session } = verified
       return session
     },

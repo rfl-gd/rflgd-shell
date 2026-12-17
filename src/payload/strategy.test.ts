@@ -69,3 +69,60 @@ describe('resolveNewUserRole', () => {
     expect(seen[0]?.platformRole).toBeNull()
   })
 })
+
+describe('the OIDC strategy and platform impersonation', () => {
+  const secret = 'x'.repeat(32)
+  const payload = {
+    find: async () => ({ docs: [{ id: 1, email: 'ada@example.test' }] }),
+    count: async () => ({ totalDocs: 1 }),
+    create: async () => ({ id: 2 }),
+  } as never
+
+  const authenticate = async (cookie: string) => {
+    const { createOidcStrategy } = await import('./strategy')
+    const result = await createOidcStrategy().authenticate({
+      payload,
+      headers: new Headers({ cookie }),
+    } as never)
+    return (result as { user: unknown }).user
+  }
+
+  const sessionCookie = async (signedInAt: number) => {
+    const { signSessionCookie } = await import('../core/auth/oidc-cookie')
+    return `rflgd-session=${await signSessionCookie(secret, {
+      sub: 'u1',
+      email: 'ada@example.test',
+      tenantId: '7',
+      signedInAt,
+    })}`
+  }
+
+  const impersonationCookie = async (issuedAt: number) => {
+    const { SignJWT } = await import('jose')
+    const jwt = await new SignJWT({ target_tenant_id: 7, expires_at: Date.now() + 3_600_000 })
+      .setProtectedHeader({ alg: 'HS256' })
+      .setJti('imp-1')
+      .setIssuedAt(Math.floor(issuedAt / 1000))
+      .sign(new TextEncoder().encode('p'.repeat(32)))
+    return `rflgd-impersonation=${jwt}`
+  }
+
+  const stubEnv = () => {
+    vi.stubEnv('AUTH_SECRET', secret)
+    vi.stubEnv('OIDC_ISSUER', 'https://app.rfl.gd/oidc')
+    vi.stubEnv('OIDC_CLIENT_ID', 'c')
+    vi.stubEnv('OIDC_CLIENT_SECRET', 's')
+    vi.stubEnv('NEXT_PUBLIC_SERVER_URL', 'https://crm.acme.rfl.gd')
+  }
+
+  it('signs the person in while nobody impersonates', async () => {
+    stubEnv()
+    expect(await authenticate(await sessionCookie(Date.now() - 60_000))).toMatchObject({ id: 1 })
+  })
+
+  it("refuses the admin's earlier session once an impersonation of this tenant started", async () => {
+    stubEnv()
+    const cookie = `${await sessionCookie(Date.now() - 600_000)}; ${await impersonationCookie(Date.now() - 60_000)}`
+    expect(await authenticate(cookie)).toBeNull()
+  })
+})

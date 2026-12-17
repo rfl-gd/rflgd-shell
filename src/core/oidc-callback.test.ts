@@ -275,4 +275,38 @@ describe('oidcCallback on success', () => {
     expect(saved?.signedInAt).toBe(issuedAt * 1000)
     expect(saved?.accessTokenExpiresAt).toBeGreaterThan(Math.floor(Date.now() / 1000))
   })
+
+  const savedSession = async (res: Response) => {
+    const token = sessionCookieValue(res.headers.getSetCookie().map((c) => c.split(';')[0]).join('; '))
+    return verifySessionCookie(env.authSecret, token ?? '')
+  }
+
+  it('keeps the impersonation marker and the impersonator (act) of an impersonated sign-in', async () => {
+    vi.stubGlobal(
+      'fetch',
+      exchanging({
+        sub: '101',
+        email: 'kunde@acme.test',
+        rflgd_impersonation: { jti: 'imp-1', admin_user_id: 15, tenant_id: 7, expires_at: 1_900_000_000_000 },
+        act: { sub: '15' },
+      }),
+    )
+
+    const saved = await savedSession(await run(callback(`code=abc&state=${state}`, stateCookie('/'))))
+    expect(saved?.impersonation).toEqual({
+      jti: 'imp-1',
+      adminUserId: '15',
+      tenantId: '7',
+      expiresAt: 1_900_000_000_000,
+    })
+    expect(saved?.act).toEqual({ sub: '15' })
+  })
+
+  it('marks an ordinary sign-in as not impersonated', async () => {
+    vi.stubGlobal('fetch', exchanging({ sub: 'u1', email: 'ada@example.test' }))
+
+    const saved = await savedSession(await run(callback(`code=abc&state=${state}`, stateCookie('/'))))
+    expect(saved?.impersonation).toBeUndefined()
+    expect(saved?.act).toBeUndefined()
+  })
 })
