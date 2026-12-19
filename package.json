@@ -230,6 +230,11 @@
     "vitest": "^3.2.0",
     "zod-to-json-schema": "^3.25.2"
   },
+  "pnpm": {
+    "overrides": {
+      "vite": "7.3.8"
+    }
+  },
   "peerDependenciesMeta": {
     "next": {
       "optional": true
