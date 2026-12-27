@@ -43,10 +43,12 @@ What the components render: user, workspace, bookings, catalog, branding.
 | Session without access token | 401 | `{"error":"no-access-token"}` |
 | Platform refused the session even after a token refresh | 401 | `{"error":"session-ended"}`; the session is ended |
 | Platform answered another error | the platform's status | `{"error":"upstream-failed","status":<n>}` |
+| Platform unreachable, or its answer unreadable (since 3.4) | 502 | `{"error":"upstream-failed","status":502}` |
 | Shell not configured (Next route only) | 503 | `{"error":"oidc-not-configured"}` |
 
 The handler refreshes the access token when it is about to expire or the
-platform rejects it, and saves the refreshed session on the response.
+platform rejects it, and saves the refreshed session on the response, error
+responses included (since 3.4); only `session-ended` ends the session instead.
 
 `BrandSwitcher` reloads the page when it gets 401 or 403 with
 `{"error":"session-ended"}`, so the app signs in afresh. Any other 401 or 403
@@ -157,16 +159,27 @@ process asks at most once per session and 10 minutes; concurrent reads share
 the request.
 
 **A read waits for the check** when the process has no confirmation younger than
-10 minutes, for at most 2 seconds. All other reads answer from memory. This is
+10 minutes. A positive answer takes one request of at most 2 seconds. A negative
+one is confirmed first, so that read waits 0.5 seconds and a second request
+longer, 4.5 seconds at the very most. All other reads answer from memory. This is
 why 15 minutes hold: no read is served on a confirmation older than 10 minutes,
-counted from when the check was sent. The read that gets the negative answer is
-already refused, as are all later ones, however long the session was idle.
+counted from when the check was sent. The read that gets the confirmed negative
+answer is already refused, as are all later ones, however long the session was
+idle. Reads that arrive meanwhile wait for the same check.
 
 | The platform answers | Session |
 |----------------------|---------|
 | `active: true` | valid, next check after 10 minutes |
-| `active: false` (revoked, or the refresh token expired) | refused |
+| `active: false` twice | refused |
+| `active: false`, then `active: true` | valid, next check after 10 minutes |
+| `active: false`, then no answer | stays valid, next check after 30 seconds; one more `active: false` refuses it |
 | Timeout, network error, any 4xx or 5xx, invalid JSON, no `introspection_endpoint` (older platform) | stays valid, next check after 30 seconds |
+
+`active: false` means that the grant was revoked, that the provider session
+behind the sign-in has ended (a logout at the platform, for example), that the
+account is locked, or that the refresh token expired. The platform does not say
+which. It replaces a provider session by deleting and creating it, so a token can
+read as inactive for a moment; that is what the second request rules out.
 
 During an outage nobody is signed out, and the guarantee is suspended until the
 platform answers again. Timeouts, network errors, 429 and 5xx pause the checks
@@ -185,9 +198,11 @@ therefore judges the sign-in, not the single token:
 
 - The process that refreshed knows which token replaced the old one and checks
   that one. A check that overlaps the refresh waits for its result.
-- A confirmation counts for the sign-in (`sub`, `sid`, `signedInAt`), so within
-  those 10 minutes the previous cookie is accepted as well. Later it stays
+- A confirmation counts for the sign-in (`sub`, `sid` and `signedInAt` together),
+  so within those 10 minutes the previous cookie is accepted as well. Later it stays
   accepted as long as the newest token this process has seen is active.
+- A session without `sid` or `signedInAt` cannot be told from another sign-in of
+  the same person. Its confirmation counts for its own refresh token only.
 - A process that knows neither (another instance, or after a restart) cannot tell
   a consumed token from a revoked one. It refuses the request that still carries
   the previous cookie, and only that: the session cookie is not deleted, and the
@@ -197,7 +212,9 @@ therefore judges the sign-in, not the single token:
 Payload strategy or `verifySessionCookie`. In addition:
 
 - A custom `ShellSessionStore` awaits `isSessionInactive(session)` in `load`,
-  after `isSessionRevoked(session)`.
+  after `isSessionRevoked(session)`. It keeps the `sid` and `signedInAt` the
+  shell's callback passes to `save`, and refreshes with `refreshAccessToken`, so
+  the check can follow a rotation.
 - Code that calls `sessions.refresh` or `refreshAccessToken` saves the result
   (`sessions.save`) on its response. A refreshed session that is thrown away
   leaves a consumed token in the cookie, and the session ends with the next

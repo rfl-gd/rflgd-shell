@@ -8,8 +8,8 @@ import { type ClientCredentialsConfig, resolveClientCredentials } from './client
  * sessions whose back-channel logout this process missed or forgot.
  *
  * A read waits for the check when the last confirmation is older than the
- * interval, so a revoked session is refused by the read that finds out. Only
- * `active: false` ends a session; without an answer it stays valid and the
+ * interval, so a revoked session is refused by the read that finds out. Only a
+ * confirmed `active: false` ends a session; without an answer it stays valid and the
  * check is repeated after a short pause.
  *
  * A rotation consumes the old refresh token, which then reads as inactive too.
@@ -23,7 +23,10 @@ export const SESSION_CHECK_INTERVAL_MS = 10 * 60_000
 /** Pause after a check without an answer. */
 export const SESSION_CHECK_RETRY_MS = 30_000
 
-/** A whole check, discovery included, gives up after this long. */
+/** Pause before a negative answer is confirmed by a second request. */
+export const SESSION_CHECK_CONFIRM_MS = 500
+
+/** One request, discovery included, gives up after this long; a check makes two at most. */
 export const SESSION_CHECK_TIMEOUT_MS = 2_000
 
 /** Sessions and rotations remembered, each; the oldest goes first. Forgetting one only costs a check. */
@@ -33,7 +36,9 @@ type SessionState = {
   confirmedAt: number
   /** The token that was active at `confirmedAt`. */
   confirmedToken: string | null
-  /** Tokens the platform called inactive; a consumed or revoked token never comes back. */
+  /** Tokens called inactive once, not confirmed yet. */
+  doubtedTokens: Set<string>
+  /** Tokens confirmed inactive or replaced; a consumed or revoked token never comes back. */
   inactiveTokens: Set<string>
   retryAt: number
 }
@@ -130,34 +135,65 @@ async function introspect(
   return (await until(signal, oauth.processIntrospectionResponse(server, client, res))).active
 }
 
-/** Runs one check and records its outcome in `state`. Never throws. */
+type Answer = {
+  /** The first token found active, null when all of them are inactive. */
+  active: string | null
+  inactive: Set<string>
+  /** Those of `inactive` this process saw replaced by a rotation. */
+  replaced: Set<string>
+  /** Sent, not answered: a revocation while the answer is on its way counts from here. */
+  sentAt: number
+}
+
+/** Asks about `tokens` and the ones that replaced them; null when the platform declines to answer. */
+async function ask(platform: Platform, tokens: string[], config: ClientCredentialsConfig): Promise<Answer | null> {
+  const signal = AbortSignal.timeout(SESSION_CHECK_TIMEOUT_MS)
+  const answer: Answer = { active: null, inactive: new Set(), replaced: new Set(), sentAt: Date.now() }
+  const queue = [...tokens]
+  for (let token = queue.shift(); token !== undefined; token = queue.shift()) {
+    if (answer.inactive.has(token)) continue
+    const active = await introspect(platform, config, token, signal)
+    if (active === null) return null
+    platform.failing = false
+    if (active) return { ...answer, active: token }
+    answer.inactive.add(token)
+    const successor = await until(signal, registry().rotations.get(token) ?? Promise.resolve(null))
+    if (successor !== null) {
+      answer.replaced.add(token)
+      queue.push(successor)
+    }
+  }
+  return answer
+}
+
+/**
+ * Runs one check and records its outcome in `state`. Never throws.
+ *
+ * The platform replaces its session rows by deleting and creating them, so a
+ * token can read as inactive for a moment. A negative answer therefore counts
+ * only once a second request confirms it: after a short pause, or, when that
+ * one gets no answer, with the next check.
+ */
 async function check(state: SessionState, tokens: string[], config: ClientCredentialsConfig): Promise<void> {
   const platform = platformOf(config.issuer)
-  // Sent, not answered: a revocation while the answer is on its way counts from here.
-  const sentAt = Date.now()
-  const signal = AbortSignal.timeout(SESSION_CHECK_TIMEOUT_MS)
-  const inactive = new Set<string>()
   try {
-    const queue = [...tokens]
-    for (let token = queue.shift(); token !== undefined; token = queue.shift()) {
-      if (inactive.has(token)) continue
-      const active = await introspect(platform, config, token, signal)
-      if (active === null) {
-        state.retryAt = Date.now() + SESSION_CHECK_RETRY_MS
-        noteNoAnswer(platform, 'the platform refused the introspection request')
-        return
-      }
-      platform.failing = false
-      if (active) {
-        state.confirmedAt = sentAt
-        state.confirmedToken = token
-        break
-      }
-      inactive.add(token)
-      const successor = await until(signal, registry().rotations.get(token) ?? Promise.resolve(null))
-      if (successor !== null) queue.push(successor)
+    let answer = await ask(platform, tokens, config)
+    if (answer?.active === null && [...answer.inactive].some((token) => !state.doubtedTokens.has(token))) {
+      for (const token of answer.inactive) state.doubtedTokens.add(token)
+      await new Promise((resolve) => setTimeout(resolve, SESSION_CHECK_CONFIRM_MS))
+      answer = await ask(platform, tokens, config)
     }
-    for (const token of inactive) state.inactiveTokens.add(token)
+    if (answer === null) {
+      state.retryAt = Date.now() + SESSION_CHECK_RETRY_MS
+      noteNoAnswer(platform, 'the platform refused the introspection request')
+      return
+    }
+    if (answer.active !== null) {
+      state.confirmedAt = answer.sentAt
+      state.confirmedToken = answer.active
+      state.doubtedTokens.clear()
+    }
+    for (const token of answer.active === null ? answer.inactive : answer.replaced) state.inactiveTokens.add(token)
   } catch (error) {
     state.retryAt = platform.retryAt = Date.now() + SESSION_CHECK_RETRY_MS
     noteNoAnswer(platform, error instanceof Error ? error.message : 'unknown error')
@@ -179,6 +215,15 @@ export type CheckedSession = {
 }
 
 /**
+ * What tells this sign-in from every other one: provider session and sign-in
+ * time, or the token itself when either is unknown. Never the person alone, who
+ * can have several sessions, one of them an impersonation.
+ */
+function signInOf({ sub, sid, signedInAt }: CheckedSession, refreshToken: string): unknown[] {
+  return sid && typeof signedInAt === 'number' ? [sub, sid, signedInAt] : [sub, null, refreshToken]
+}
+
+/**
  * True when the platform no longer honours this session's grant. Asks at most
  * once per session and `SESSION_CHECK_INTERVAL_MS`; concurrent reads share the
  * request. False without a refresh token, without provider configuration and
@@ -196,7 +241,7 @@ export async function isSessionInactive(
   if (!token || !config) return false
 
   const { sessions, running } = registry()
-  const key = JSON.stringify([config.issuer, config.clientId, session.sub, session.sid ?? null, session.signedInAt ?? null])
+  const key = JSON.stringify([config.issuer, config.clientId, ...signInOf(session, token)])
   for (;;) {
     const current = running.get(key)
     if (current) {
@@ -206,6 +251,7 @@ export async function isSessionInactive(
     const state = sessions.get(key) ?? {
       confirmedAt: -Infinity,
       confirmedToken: null,
+      doubtedTokens: new Set<string>(),
       inactiveTokens: new Set<string>(),
       retryAt: 0,
     }

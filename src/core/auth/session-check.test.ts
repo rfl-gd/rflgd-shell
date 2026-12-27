@@ -11,6 +11,7 @@ import {
   clearSessionChecks,
   isSessionInactive,
   MAX_CHECKED_SESSIONS,
+  SESSION_CHECK_CONFIRM_MS,
   SESSION_CHECK_INTERVAL_MS,
   SESSION_CHECK_RETRY_MS,
 } from './session-check'
@@ -19,6 +20,7 @@ const SECRET = 'x'.repeat(32)
 const ISSUER = 'https://id.example.test/oidc'
 const MINUTE = 60_000
 const START = 1_800_000_000_000
+const realSetTimeout = globalThis.setTimeout
 const REGISTRY = Symbol.for('rflgd.shell.session-checks')
 
 const env: OidcEnv = {
@@ -78,6 +80,7 @@ function stubPlatform() {
 }
 
 let platform: ReturnType<typeof stubPlatform>
+let confirmPauses = 0
 
 const person = { sub: 'u-1', email: 'a@example.test', sid: 's-1', signedInAt: START - 60 * MINUTE }
 const cookieWith = (refreshToken: string | null, overrides = {}) =>
@@ -105,6 +108,13 @@ async function onOtherInstance<T>(other: { registry?: unknown }, fn: () => Promi
 beforeEach(() => {
   vi.useFakeTimers({ now: START, toFake: ['Date'] })
   vi.spyOn(console, 'warn').mockImplementation(() => {})
+  // The pause before a negative answer is confirmed: recorded, not waited for.
+  confirmPauses = 0
+  vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, ms?: number) => {
+    if (ms !== SESSION_CHECK_CONFIRM_MS) return realSetTimeout(fn, ms)
+    confirmPauses += 1
+    return realSetTimeout(fn, 0)
+  }) as typeof setTimeout)
   restart()
   platform = stubPlatform()
 })
@@ -197,7 +207,7 @@ describe('a session the platform revoked', () => {
       expect(await read(cookie)).toBe(false)
       passMinutes(20)
     }
-    expect(platform.introspected).toEqual(['r1'])
+    expect(platform.introspected).toEqual(['r1', 'r1'])
   })
 
   it('counts the interval from when the check was sent, not answered', async () => {
@@ -211,6 +221,90 @@ describe('a session the platform revoked', () => {
     platform.introspect = null
     passMinutes(9)
     expect(await read(cookie)).toBe(false)
+  })
+})
+
+describe('a negative answer', () => {
+  /** Answers `answers` in turn, then like the platform. */
+  const answering = (...answers: Response[]): Introspect => (token) =>
+    answers.shift() ?? json({ active: platform.active.has(token) })
+
+  it('is confirmed after a short pause before the read is refused', async () => {
+    platform.active.clear()
+    expect(await read(await cookieWith('r1'))).toBe(false)
+    expect(platform.introspected).toEqual(['r1', 'r1'])
+    expect(confirmPauses).toBe(1)
+  })
+
+  it('that was momentary keeps the session and leaves no trace', async () => {
+    const cookie = await cookieWith('r1')
+    platform.introspect = answering(json({ active: false }))
+    expect(await read(cookie)).toBe(true)
+    expect(await read(cookie)).toBe(true)
+    expect(platform.introspected).toEqual(['r1', 'r1'])
+    platform.introspect = answering(json({ active: false }))
+    passMinutes(10)
+    expect(await read(cookie)).toBe(true)
+    expect(platform.introspected).toHaveLength(4)
+  })
+
+  it('holds back every concurrent read until it is confirmed', async () => {
+    platform.active.clear()
+    const cookie = await cookieWith('r1')
+    expect(await Promise.all([read(cookie), read(cookie), read(cookie)])).toEqual([false, false, false])
+    expect(platform.introspected).toHaveLength(2)
+  })
+
+  it('without an answer to the second request keeps the session, and the next negative one ends it', async () => {
+    platform.active.clear()
+    const cookie = await cookieWith('r1')
+    platform.introspect = answering(json({ active: false }), new Response('', { status: 503 }))
+    expect(await read(cookie)).toBe(true)
+    vi.setSystemTime(Date.now() + SESSION_CHECK_RETRY_MS)
+    expect(await read(cookie)).toBe(false)
+    expect(platform.introspected).toHaveLength(3)
+  })
+
+  it('for the renewed cookie is not stored when another token of the sign-in is active', async () => {
+    expect(await read(await cookieWith('r1'))).toBe(true)
+    passMinutes(10)
+    platform.active.add('r2')
+    platform.introspect = answering(json({ active: false }))
+    expect(await read(await cookieWith('r2'))).toBe(true)
+    platform.active.delete('r1')
+    passMinutes(10)
+    expect(await read(await cookieWith('r2'))).toBe(true)
+  })
+})
+
+describe('sign-ins that cannot be told apart', () => {
+  const unnamed = (refreshToken: string, overrides = {}) =>
+    isSessionInactive({ sub: 'u-1', refreshToken, ...overrides }, env)
+
+  it.each([
+    ['neither sid nor signedInAt', {}],
+    ['no sid', { signedInAt: START }],
+    ['no signedInAt', { sid: 's-1' }],
+  ])('share no confirmation: %s', async (_name, fields) => {
+    expect(await unnamed('r1', fields)).toBe(false)
+    expect(await unnamed('revoked', fields)).toBe(true)
+    expect(await unnamed('r1', fields)).toBe(false)
+  })
+
+  it('still share the check of one token', async () => {
+    await Promise.all([unnamed('r1'), unnamed('r1')])
+    expect(await unnamed('r1')).toBe(false)
+    expect(platform.introspected).toEqual(['r1'])
+  })
+
+  it('still follow a rotation of this process', async () => {
+    await refreshAccessToken(env, 'r1')
+    expect(await unnamed('r1')).toBe(false)
+    expect(await unnamed('r1+')).toBe(false)
+    platform.active.clear()
+    passMinutes(10)
+    expect(await unnamed('r1')).toBe(true)
+    expect(await unnamed('r1+')).toBe(true)
   })
 })
 
