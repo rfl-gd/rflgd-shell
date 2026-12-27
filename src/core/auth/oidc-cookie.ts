@@ -3,6 +3,7 @@ import type { OidcSessionToken } from './oidc-config'
 import { OIDC_COOKIE, OIDC_SESSION_TTL } from './oidc-config'
 import { actorFromClaim, storedImpersonation, type SessionActor, type SessionImpersonation } from './impersonation'
 import { isSessionRevoked } from './revocations'
+import { isSessionInactive } from './session-check'
 
 const ALG = 'HS256'
 
@@ -57,9 +58,15 @@ export async function signSessionCookie(
     .sign(secretKey(authSecret))
 }
 
+/**
+ * The session in a cookie value, or null when it is invalid or the platform
+ * ended it. May wait for the platform (see `isSessionInactive`), which is
+ * asked as `client`, by default the `OIDC_*` environment.
+ */
 export async function verifySessionCookie(
   authSecret: string,
   token: string,
+  client?: { issuer: string; clientId: string; clientSecret: string },
 ): Promise<OidcSessionToken | null> {
   try {
     const { payload } = await jwtVerify(token, secretKey(authSecret), { algorithms: [ALG] })
@@ -77,12 +84,14 @@ export async function verifySessionCookie(
           : 0
     // Every session read goes through here; a session the platform logged out is gone.
     if (isSessionRevoked({ sub: payload.sub, sid, signedInAt })) return null
+    const refreshToken = typeof payload.refreshToken === 'string' ? payload.refreshToken : null
+    if (await isSessionInactive({ sub: payload.sub, sid, signedInAt, refreshToken }, client)) return null
     return {
       sub: payload.sub,
       email: payload.email,
       name: typeof payload.name === 'string' ? payload.name : null,
       accessToken: typeof payload.accessToken === 'string' ? payload.accessToken : null,
-      refreshToken: typeof payload.refreshToken === 'string' ? payload.refreshToken : null,
+      refreshToken,
       accessTokenExpiresAt:
         typeof payload.accessTokenExpiresAt === 'number' ? payload.accessTokenExpiresAt : null,
       emailVerified: typeof payload.emailVerified === 'boolean' ? payload.emailVerified : null,

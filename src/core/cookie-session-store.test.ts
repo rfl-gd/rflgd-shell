@@ -56,10 +56,13 @@ describe('cookieSessionStore', () => {
   })
 
   it('a refreshed session keeps its sid and sign-in time through save and load', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('', { status: 503 })))
+    vi.spyOn(console, 'warn').mockImplementationOnce(() => {})
     const refreshed = await store.refresh(req, { ...session, refreshToken: 'r1' })
     const res = await store.save(req, refreshed as ShellSession, jsonResponse({}))
     const cookie = res.headers.getSetCookie()[0]?.split(';')[0] ?? ''
     const loaded = await store.load(new Request('https://app.example.test/', { headers: { cookie } }))
+    vi.unstubAllGlobals()
     expect(loaded).toMatchObject({ accessToken: 'new', sid: 'sid-1', signedInAt: 1_700_000_000_000 })
   })
 

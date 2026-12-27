@@ -132,16 +132,78 @@ callback does.
 Every session read honours these logouts: `verifySessionCookie` (and with it the
 cookie store and the Payload strategy) returns null for an ended session; a
 custom `ShellSessionStore` calls `isSessionRevoked(session)` in `load`. The
-record lives in the process's memory and is not shared between instances: the
-platform revokes the session's tokens as well, so after a restart (or on
-another instance) the session ends at its next `shell-info` call, which the
-components make on every page load. A session that never reaches the platform
-— e.g. Payload API calls without a page — depends on the in-memory record.
+record lives in the process's memory and is not shared between instances. A
+logout that a restart, another instance or a missed push left unrecorded is
+found by the session check below.
 
 The route must be reachable without a session: middleware and auth gates leave
 `/api/oidc/*` alone. The app declares the path in its `rflgd.json` as
 `"oidcBackchannelLogoutPath": "/api/oidc/backchannel-logout"`; the platform
 registers it with the app's OIDC client when the app is provisioned or updated.
+
+### Session check (since 3.4)
+
+**Guarantee.** A session whose grant the platform revoked is refused within 15
+minutes, on every kind of session read (pages, REST calls with the session
+cookie, `payload.auth`), also after a restart of the app, after a missed push
+and on every instance. It holds while the platform answers and offers token
+introspection, for sessions with a refresh token.
+
+**How.** `verifySessionCookie`, and with it the cookie store and the Payload
+strategy, asks the platform's `introspection_endpoint` (RFC 7662, from the
+discovery document) about the session's refresh token, authenticated as the
+app's OIDC client. Introspection neither spends nor rotates the token. Each
+process asks at most once per session and 10 minutes; concurrent reads share
+the request.
+
+**A read waits for the check** when the process has no confirmation younger than
+10 minutes, for at most 2 seconds. All other reads answer from memory. This is
+why 15 minutes hold: no read is served on a confirmation older than 10 minutes,
+counted from when the check was sent. The read that gets the negative answer is
+already refused, as are all later ones, however long the session was idle.
+
+| The platform answers | Session |
+|----------------------|---------|
+| `active: true` | valid, next check after 10 minutes |
+| `active: false` (revoked, or the refresh token expired) | refused |
+| Timeout, network error, any 4xx or 5xx, invalid JSON, no `introspection_endpoint` (older platform) | stays valid, next check after 30 seconds |
+
+During an outage nobody is signed out, and the guarantee is suspended until the
+platform answers again. Timeouts, network errors, 429 and 5xx pause the checks
+of all sessions for those 30 seconds, so one read at a time feels the outage. The process logs
+one warning when checks stop getting answers. A client the platform no longer
+accepts (401 `invalid_client`) is no answer about the session either.
+
+An expired refresh token ends the session too. The session cookie lives for 30
+days, so a session that never refreshes its tokens (REST only) can end earlier
+than before, when its refresh token or grant expires (14 days on the platform
+today). Signing in again is silent while the platform session lasts.
+
+**Token rotation.** A refresh may replace the refresh token. The old one is then
+consumed and reads as `active: false`, although nobody signed out. The check
+therefore judges the sign-in, not the single token:
+
+- The process that refreshed knows which token replaced the old one and checks
+  that one. A check that overlaps the refresh waits for its result.
+- A confirmation counts for the sign-in (`sub`, `sid`, `signedInAt`), so within
+  those 10 minutes the previous cookie is accepted as well. Later it stays
+  accepted as long as the newest token this process has seen is active.
+- A process that knows neither (another instance, or after a restart) cannot tell
+  a consumed token from a revoked one. It refuses the request that still carries
+  the previous cookie, and only that: the session cookie is not deleted, and the
+  renewed cookie is accepted at once.
+
+**What an app provides.** Nothing when it uses the shell's cookie store, the
+Payload strategy or `verifySessionCookie`. In addition:
+
+- A custom `ShellSessionStore` awaits `isSessionInactive(session)` in `load`,
+  after `isSessionRevoked(session)`.
+- Code that calls `sessions.refresh` or `refreshAccessToken` saves the result
+  (`sessions.save`) on its response. A refreshed session that is thrown away
+  leaves a consumed token in the cookie, and the session ends with the next
+  check after a restart or on another instance.
+- Sessions without a refresh token are not checked. They depend on the recorded
+  logouts and on `shell-info`, as before 3.4.
 
 ## Interop (since 3.0.0-alpha.1)
 
@@ -480,8 +542,8 @@ build time).
 
 | Variable | Set by | Read for |
 |----------|--------|----------|
-| `OIDC_ISSUER` | platform | Discovery, JWKS, sign-in, back-channel logout, token exchange (`<issuer>/token`), client-credentials of the publisher |
-| `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` | platform | The app's own OIDC client: sign-in, `exchangeToken`, `createEventPublisher`, `resolveRef` |
+| `OIDC_ISSUER` | platform | Discovery, JWKS, sign-in, back-channel logout, session check, token exchange (`<issuer>/token`), client-credentials of the publisher |
+| `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` | platform | The app's own OIDC client: sign-in, session check, `exchangeToken`, `createEventPublisher`, `resolveRef` |
 | `AUTH_SECRET` | platform | Signing the session cookie |
 | `NEXT_PUBLIC_SERVER_URL` | platform | The app's base URL: `redirect_uri`, `resource` of the protected-resource metadata, `audience` for `verifyPlatformToken` |
 | `RFLGD_SERVER_URL` | app (hosts outside Next) | Base URL when there is no `NEXT_PUBLIC_SERVER_URL`; the first non-empty wins |

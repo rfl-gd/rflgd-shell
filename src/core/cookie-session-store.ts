@@ -18,7 +18,7 @@ export function cookieSessionStore(env: OidcEnv): ShellSessionStore {
       const cookieHeader = req.headers.get('cookie')
       const token = sessionCookieValue(cookieHeader)
       if (!token) return null
-      const verified = await verifySessionCookie(env.authSecret, token)
+      const verified = await verifySessionCookie(env.authSecret, token, env)
       if (!verified) return null
       // An impersonation started, switched or ended since this sign-in: the
       // session is someone else's now; signing in again asks the platform.

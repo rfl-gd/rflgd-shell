@@ -11,8 +11,8 @@ import { OIDC_SESSION_TTL } from './oidc-config'
  *
  * Kept in memory on `globalThis`, so every route bundle of one process shares
  * it (Next bundles the shell per route). Lost on restart and not shared
- * between instances: the platform revokes the session's tokens as well, so a
- * missed entry ends the session at the module's next call to the platform.
+ * between instances: the platform revokes the session's tokens as well, and
+ * `isSessionInactive` finds that out for a missed entry.
  */
 
 /**
