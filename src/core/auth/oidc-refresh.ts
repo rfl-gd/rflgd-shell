@@ -1,10 +1,16 @@
 import * as oauth from 'oauth4webapi'
 import type { OidcEnv } from './oidc-config'
+import { trackRotation } from './session-check'
 
-export async function refreshAccessToken(
-  env: OidcEnv,
-  refreshToken: string,
-): Promise<{ accessToken: string; refreshToken: string | null; accessTokenExpiresAt: number } | null> {
+type Refreshed = { accessToken: string; refreshToken: string | null; accessTokenExpiresAt: number }
+
+export function refreshAccessToken(env: OidcEnv, refreshToken: string): Promise<Refreshed | null> {
+  const refresh = requestRefresh(env, refreshToken)
+  trackRotation(refreshToken, refresh)
+  return refresh
+}
+
+async function requestRefresh(env: OidcEnv, refreshToken: string): Promise<Refreshed | null> {
   const issuerUrl = new URL(env.issuer)
   let as: oauth.AuthorizationServer
   try {

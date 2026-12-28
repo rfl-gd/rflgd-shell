@@ -31,9 +31,16 @@ export async function shellInfo(req: Request, ctx: ShellInfoContext): Promise<Re
     fetch(`${platformUrl}/api/shell/me`, {
       headers: { Authorization: `Bearer ${current.accessToken}` },
       cache: 'no-store',
+    }).catch((error: unknown) => {
+      console.warn('shell-info: platform unreachable', error instanceof Error ? error.message : error)
+      return new Response(null, { status: 502 })
     })
 
   let refreshedSession: ShellSession | null = null
+  // The refresh may have consumed the old refresh token, so the new one is
+  // saved whatever the platform answers afterwards.
+  const respond = async (res: Response) => (refreshedSession ? sessions.save(req, refreshedSession, res) : res)
+  const upstreamFailed = (status: number) => respond(jsonResponse({ error: 'upstream-failed', status }, status))
 
   // Proactive refresh: renew an expired (or nearly expired) access token
   // before calling upstream instead of burning a 401 round-trip.
@@ -70,12 +77,10 @@ export async function shellInfo(req: Request, ctx: ShellInfoContext): Promise<Re
     return sessions.end(req, jsonResponse({ error: 'session-ended' }, 401))
   }
 
-  if (!upstream.ok) {
-    return jsonResponse({ error: 'upstream-failed', status: upstream.status }, upstream.status)
-  }
+  if (!upstream.ok) return upstreamFailed(upstream.status)
 
-  const res = jsonResponse(withInstance(await upstream.json(), ctx))
-  return refreshedSession ? sessions.save(req, refreshedSession, res) : res
+  const body: unknown = await upstream.json().catch(() => undefined)
+  return body === undefined ? upstreamFailed(502) : respond(jsonResponse(withInstance(body, ctx)))
 }
 
 /** Adds the instance tenant's branding beside the platform's answer, which stays unchanged. */

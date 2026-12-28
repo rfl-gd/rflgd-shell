@@ -104,6 +104,29 @@ running on 3.0 without interop.
 Details: [the contract](docs/contract.md) (routes, environment, every status
 code) and the sections below.
 
+## Changes in 3.4
+
+- **A revoked session ends within 15 minutes, even when its logout was lost.**
+  A back-channel logout is kept in memory, so a restart, a second instance or a
+  missed push could leave a session alive until its next `/api/shell-info`, and
+  a client that only calls the REST API never got there. Every session read now
+  asks the platform about the session's refresh token (token introspection), at
+  most once per session, process and 10 minutes. Only `active: false` ends a
+  session, after a second request has confirmed it; an outage signs nobody out.
+  A read waits for a check that is due, usually for one request.
+- **`/api/shell-info` saves a refreshed session on error responses too**, and
+  answers 502 `upstream-failed` when the platform is unreachable.
+- Needs a platform with an `introspection_endpoint` in its discovery document.
+  With an older one everything works as in 3.3.
+- Nothing to change for apps on the shell's cookie store, Payload strategy or
+  `verifySessionCookie`. A custom `ShellSessionStore` awaits
+  `isSessionInactive(session)` in `load` and keeps `sid` and `signedInAt` (see
+  "Outside Next.js").
+- **Save what you refresh.** Code that calls `sessions.refresh` itself must put
+  the result on its response with `sessions.save`. Otherwise the cookie keeps a
+  consumed refresh token, and the session can end at the next check. Details in
+  [the contract](docs/contract.md#session-check-since-34).
+
 ## Changes in 3.3
 
 - **Platform impersonation ("Einloggen als") reaches existing module sessions.**
@@ -679,15 +702,18 @@ own session handling:
 
 ```ts
 import { Hono } from 'hono'
-import { backchannelLogout, isImpersonationMismatch, isSessionRevoked, loadOidcEnv, shellInfo } from '@reflagged/shell/core'
+import { backchannelLogout, isImpersonationMismatch, isSessionInactive, isSessionRevoked, loadOidcEnv, refreshAccessToken, shellInfo } from '@reflagged/shell/core'
 import type { ShellSessionStore } from '@reflagged/shell/core'
 
 const sessions: ShellSessionStore = {
-  // A session the platform logged out (back-channel logout), or one from
+  // A session the platform logged out (back-channel logout) or no longer
+  // honours (the check for logouts this process missed), or one from
   // before an impersonation started, switched or ended, must not load.
+  // Return the session as `save` got it, with `sid` and `signedInAt`: they tell
+  // two sign-ins of one person apart (their own and an "Einloggen als" one).
   load: async (req) => {
     const session = await mySessions.read(req)
-    if (!session || isSessionRevoked(session)) return null
+    if (!session || isSessionRevoked(session) || (await isSessionInactive(session))) return null
     const env = loadOidcEnv()!
     const stale = isImpersonationMismatch(session, req.headers.get('cookie'), {
       issuer: env.issuer,
@@ -695,7 +721,12 @@ const sessions: ShellSessionStore = {
     })
     return stale ? null : session
   },
-  refresh: async (req, session) => mySessions.refreshTokens(session),
+  // With the shell's own refresh the session check can follow a token rotation.
+  refresh: async (req, session) => {
+    if (!session.refreshToken) return null
+    const tokens = await refreshAccessToken(loadOidcEnv()!, session.refreshToken)
+    return tokens && { ...session, ...tokens }
+  },
   save: async (req, session, res) => mySessions.write(session, res),
   end: async (req, res) => mySessions.clear(res),
 }

@@ -32,6 +32,7 @@ function bearerOf(fetchMock: ReturnType<typeof stubUpstream>, call: number) {
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
 })
 
 describe('shellInfo', () => {
@@ -119,6 +120,48 @@ describe('shellInfo', () => {
     const res = await shellInfo(req, { platformUrl, sessions })
     expect(res.status).toBe(503)
     expect(await res.json()).toEqual({ error: 'upstream-failed', status: 503 })
+    expect(sessions.ended).toBe(0)
+  })
+
+  it.each<[string, () => Promise<Response>, number]>([
+    ['a 503', async () => new Response('{}', { status: 503 }), 503],
+    ['a 403', async () => new Response('{}', { status: 403 }), 403],
+    ['a network error', async () => Promise.reject(new TypeError('fetch failed')), 502],
+    ['an unreadable body', async () => new Response('<html>'), 502],
+  ])('saves a session refreshed up front when the platform then answers with %s', async (_name, answer, status) => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.stubGlobal('fetch', vi.fn(answer))
+    const sessions = memorySessionStore({
+      session: { ...session, accessTokenExpiresAt: nowSeconds() + 10 },
+      refreshed,
+    })
+    const res = await shellInfo(req, { platformUrl, sessions })
+    expect(res.status).toBe(status)
+    expect(await res.json()).toEqual({ error: 'upstream-failed', status })
+    expect(sessions.saved).toEqual([refreshed])
+    expect(sessions.ended).toBe(0)
+  })
+
+  it('saves a session refreshed after a 401 when the second call fails', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response('{}', { status: 401 }))
+      .mockRejectedValueOnce(new TypeError('fetch failed'))
+    vi.stubGlobal('fetch', fetchMock)
+    const sessions = memorySessionStore({ session, refreshed })
+    const res = await shellInfo(req, { platformUrl, sessions })
+    expect(res.status).toBe(502)
+    expect(sessions.saved).toEqual([refreshed])
+  })
+
+  it('answers 502 and saves nothing when the platform is unreachable without a refresh', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.stubGlobal('fetch', vi.fn(async () => Promise.reject(new TypeError('fetch failed'))))
+    const sessions = memorySessionStore({ session })
+    const res = await shellInfo(req, { platformUrl, sessions })
+    expect(res.status).toBe(502)
+    expect(sessions.saved).toEqual([])
     expect(sessions.ended).toBe(0)
   })
 
